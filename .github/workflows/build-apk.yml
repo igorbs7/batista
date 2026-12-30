@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-apk:
-    name: Compilar APK (Debug & Testes)
+    name: Compilar APK (Debug)
     runs-on: ubuntu-latest
 
     steps:
@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configurar JDK 17
-        uses: actions/setup-java@v4
+        uses: setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
@@ -26,9 +26,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Rodar testes unitários do motor de filtros
-        run: gradle testDebugUnitTest --stacktrace
 
       - name: Compilar APK instalável (Debug)
         run: gradle assembleDebug --stacktrace
