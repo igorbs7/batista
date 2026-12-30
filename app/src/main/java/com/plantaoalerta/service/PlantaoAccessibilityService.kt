@@ -156,7 +156,7 @@ class PlantaoAccessibilityService : AccessibilityService() {
         if (node == null) return null
 
         val viewId = node.viewIdResourceName.orEmpty().lowercase()
-        val hintOrDesc = "${node.hintText.orEmpty()} ${node.contentDescription.orEmpty()}".lowercase()
+        val hintOrDesc = "${node.hintText?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()}".lowercase()
         val isSearchBox = viewId.contains("search") ||
             hintOrDesc.contains("pesquisar") ||
             hintOrDesc.contains("buscar") ||
