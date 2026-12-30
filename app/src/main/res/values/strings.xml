@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PlantãoAlerta</string>
+    <string name="notification_listener_label">PlantãoAlerta - Monitor de Plantões</string>
+    <string name="accessibility_service_label">PlantãoAlerta - Pré-preenchimento Rápido</string>
+    <string name="accessibility_service_description">Permite ao PlantãoAlerta pré-preencher automaticamente sua mensagem configurada (ex: "Eu") na caixa de texto do chat ao clicar em "Abrir notificação", sem enviar automaticamente. Quando ativado explicitamente pelo usuário, também auxilia no desbloqueio rápido via PIN.</string>
+    <string name="tile_label">PlantãoAlerta</string>
+</resources>

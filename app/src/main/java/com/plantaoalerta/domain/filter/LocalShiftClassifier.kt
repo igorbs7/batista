@@ -1,0 +1,284 @@
+package com.plantaoalerta.domain.filter
+
+import com.plantaoalerta.domain.model.AppSettings
+import com.plantaoalerta.domain.model.DiscardReason
+import com.plantaoalerta.domain.model.LocalClassificationResult
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class LocalShiftClassifier @Inject constructor() {
+
+    private val noiseExactPatterns = setOf(
+        "audio", "mensagem de voz", "voice message", "figurinha", "sticker",
+        "foto", "photo", "imagem", "image", "video", "gif", "documento",
+        "document", "contato", "contact", "localizacao", "location",
+        "chamada de voz", "chamada de voz perdida", "chamada de video",
+        "chamada de video perdida", "ligacao", "missed voice call", "missed video call",
+        "mensagem apagada", "esta mensagem foi apagada", "this message was deleted",
+        "voce apagou esta mensagem", "enquete", "poll", "ptt"
+    )
+
+    private val noisePrefixPatterns = listOf(
+        "reagiu com ", "reacted ", "mensagem de voz (", "audio (",
+        "chamada de voz", "chamada de video", "ligacao perdida",
+        "voce foi adicionado", "adicionou ", "saiu", "removeu ",
+        "mudou o assunto", "mudou o icone", "as mensagens e as ligacoes sao protegidas"
+    )
+
+    private val mediaEmojiPrefixRegex = Regex("^[\\p{So}\\p{Cn}\\s]*(foto|video|audio|figurinha|sticker|gif|imagem|documento|chamada|mensagem de voz)(\\s*\\([0-9:]+\\))?$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Respostas curtas de fechamento / confirmação comuns quando alguém cita uma oferta antiga.
+     */
+    private val closingReplyPatterns = listOf(
+        Regex("^(ja\\s+)?(peguei|fechei|fechado|passado|coberto|resolvido|combinado|consegui|pago|ta pago|foi|blz|beleza|ok|okay|show|valeu|vlw|obrigad[oa]|obg|brigad[oa]|grato|grata|tmj|pode deixar|eu pego|to pegando|fiquei|ja era|encerrado|preenchido|vaga preenchida)[!.?\\s]*$"),
+        Regex("^\\b(ja\\s+peguei|ja\\s+fecharam|ja\\s+passaram|ja\\s+cobriram|ja\\s+foi\\s+pego|ja\\s+preenchido|vaga\\s+fechada|fechado\\s+pessoal|obrigad[oa]\\s+pessoal|consegui\\s+passar|ja\\s+consegui)\\b")
+    )
+
+    /**
+     * Intenção negativa: pedido de plantão, anúncio de disponibilidade pessoal ou fechamento.
+     */
+    private val negativeIntentPatterns = listOf(
+        Regex("\\b(estou|to|tô|fico|estarei|me\\s+encontro)\\s+(a\\s+disposicao|disponivel|livre)\\b"),
+        Regex("\\bdisponivel\\s+(para|pra|p/|pro|nos?)\\s+(plant[ao]es?|cobrir|fazer|pegar|m|t|n|sn|mt|tsn)\\b"),
+        Regex("\\b(procuro|procurando|busco|buscando|quero\\s+pegar|quero\\s+cobrir|quero\\s+fazer|preciso\\s+de\\s+plant[ao]|aceito\\s+plant[ao]es?|pegando\\s+plant[ao]es?)\\b"),
+        Regex("\\b(alguem\\s+passando|alguem\\s+tem\\s+plant[ao]|quem\\s+(esta|ta)\\s+passando|tem\\s+algum\\s+plant[ao]|algum\\s+plant[ao]\\s+(ai|disponivel)\\?)\\b"),
+        Regex("\\b(ja\\s+peguei|ja\\s+fechei|ja\\s+fecharam|ja\\s+passaram|ja\\s+cobriram|ja\\s+consegui\\s+passar|ja\\s+preenchida|plant[ao]\\s+fechado|vaga\\s+fechada|vaga\\s+preenchida)\\b")
+    )
+
+    /**
+     * Verbos e expressões fortes de oferta / passagem real de plantão.
+     */
+    private val positiveOfferPatterns = listOf(
+        Regex("\\b(passo|passando|repasso|repassando|repasse|doando|doo|cedendo|cedo|ofereco|oferecendo|troco|trocando|troca\\s+de)\\b"),
+        Regex("\\b(alguem\\s+(cobre|pode\\s+cobrir|pra\\s+cobrir|para\\s+cobrir|quer\\s+cobrir|faz|quer\\s+fazer|pega|quer\\s+pegar|assume|interessa))\\b"),
+        Regex("\\b(quem\\s+(cobre|pode\\s+cobrir|faz|pega|quer\\s+cobrir))\\b"),
+        Regex("\\b(preciso\\s+passar|precisando\\s+passar|preciso\\s+de\\s+cobertura|precisando\\s+de\\s+cobertura|precisa\\s+cobrir)\\b"),
+        Regex("\\b(vaga\\s+(de|para|pra|em|aberta|disponivel)|disponivel\\s+vaga|vagas?\\s+abertas?|plant[ao]\\s+(disponivel|aberto|em\\s+aberto|livre|vago)|sobrando|em\\s+aberto|passagem\\s+de\\s+plant[ao])\\b"),
+        Regex("\\b(furo\\s+de\\s+escala|buraco\\s+na\\s+escala|escala\\s+aberta|cobertura\\s+urgente|plant[ao]\\s+urgente)\\b")
+    )
+
+    /**
+     * Contexto médico/hospitalar para detectar ofertas implícitas/concisas em grupos de plantão.
+     */
+    private val medicalContextRegex = Regex(
+        "\\b(plant[ao]es?|upa|ps|pronto\\s+socorro|hospital|hosp|ubs|ama|ame|samu|uti|enfermaria|sala\\s+vermelha|sala\\s+amarela|emergencia|escala|fixo|coringa|diurno|noturno|clinico|clinica|pediatria|pedi|ped|flex|valor|pix|pj|pf|r\\$|reais|hoje|amanha|sabado|domingo|segunda|terca|quarta|quinta|sexta)\\b"
+    )
+
+    // Padrões de categorias
+    private val pediatriaRegex = Regex("\\b(pediatria|pediatrico|pediatrica|pedi|ped|ps\\s*ped|upa\\s*ped|infantil|neonato|neonatologia)\\b")
+    private val clinicoRegex = Regex("\\b(clinico|clinica|clinica\\s+medica|cm|adulto|ps\\s*adulto|upa\\s*adulto|geral|emergencia\\s+adulto|sala\\s+vermelha|sala\\s+amarela)\\b")
+    private val flexRegex = Regex("\\b(flex|flx|coringa|plant[ao]\\s+flex)\\b")
+
+    // Padrões de turnos (ordem de mais específico para mais curto)
+    private val shiftPatterns: List<Pair<String, Regex>> = listOf(
+        "TSN" to Regex("\\btsn\\b|\\btarde\\s*[+e/]\\s*(sn|noite|noturno)\\b"),
+        "SN" to Regex("\\bsn\\b|\\bservico\\s+noturno\\b|\\bnoturno\\b|\\bcorujao\\b"),
+        "MT" to Regex("\\bmt\\b|\\bmanha\\s*[+e/]\\s*tarde\\b|\\bdiurno\\b|\\bsd\\b|\\bservico\\s+diurno\\b"),
+        "REFORÇO" to Regex("\\breforco\\b|\\bref\\b"),
+        "24H" to Regex("\\b24\\s*h(oras|s)?\\b"),
+        "12H" to Regex("\\b12\\s*h(oras|s)?\\b"),
+        "6H" to Regex("\\b6\\s*h(oras|s)?\\b|\\b06\\s*h(oras|s)?\\b"),
+        "M" to Regex("\\b(m|manha|matutino)\\b|(?<=\\s|^)m(?=/t|/n|\\s|$)"),
+        "T" to Regex("\\b(t|tarde|vespertino)\\b|(?<=m/|\\s|^)t(?=/n|/sn|\\s|$)"),
+        "N" to Regex("\\b(n|noite)\\b|(?<=t/|m/|\\s|^)n(?=\\s|$)")
+    )
+
+    fun classify(rawMessage: String, settings: AppSettings): LocalClassificationResult {
+        // 1. Tratar mensagens citadas priorizando o texto atual da resposta
+        val (effectiveRaw, hadQuote) = TextNormalizer.extractCurrentReplyText(rawMessage)
+        val normalized = TextNormalizer.normalize(effectiveRaw)
+
+        // 2. Filtro de ruído / mídia sem texto útil
+        if (isNoiseMessage(effectiveRaw, normalized)) {
+            return LocalClassificationResult.Rejected(
+                reason = DiscardReason.NOISE_MEDIA,
+                detail = "Mensagem sem texto útil (mídia, áudio, figurinha ou status)"
+            )
+        }
+
+        // 3. Se havia citação e a resposta atual é fechamento/confirmação -> rejeita imediatamente
+        if (hadQuote && closingReplyPatterns.any { it.containsMatchIn(normalized) }) {
+            return LocalClassificationResult.Rejected(
+                reason = DiscardReason.QUOTED_REPLY_NON_OFFER,
+                detail = "Resposta citada de fechamento/confirmação: \"$effectiveRaw\""
+            )
+        }
+
+        // Mesmo sem citação explícita, respostas curtas puramente de fechamento são descartadas
+        if (closingReplyPatterns.any { it.containsMatchIn(normalized) } &&
+            positiveOfferPatterns.none { it.containsMatchIn(normalized) }
+        ) {
+            return LocalClassificationResult.Rejected(
+                reason = DiscardReason.NEGATIVE_INTENT,
+                detail = "Mensagem de fechamento/confirmação: \"$effectiveRaw\""
+            )
+        }
+
+        // 4. Regras de exclusão (Blacklist de palavras-chave / locais)
+        for (blacklisted in settings.blacklistKeywords) {
+            val normTerm = TextNormalizer.normalize(blacklisted)
+            if (normTerm.isNotBlank() && normalized.contains(normTerm)) {
+                return LocalClassificationResult.Rejected(
+                    reason = DiscardReason.KEYWORD_BLACKLISTED,
+                    detail = "Termo bloqueado encontrado: \"$blacklisted\""
+                )
+            }
+        }
+
+        // 5. Filtro negativo de intenção (pedido de plantão / disponibilidade pessoal)
+        val hasNegativeIntent = negativeIntentPatterns.any { it.containsMatchIn(normalized) }
+        val hasStrongOfferVerb = positiveOfferPatterns.any { it.containsMatchIn(normalized) }
+        if (hasNegativeIntent && !hasStrongOfferVerb) {
+            return LocalClassificationResult.Rejected(
+                reason = DiscardReason.NEGATIVE_INTENT,
+                detail = "Identificado pedido de plantão ou disponibilidade pessoal"
+            )
+        }
+
+        // 6. Identificar categorias (Clínico, Pediatria, Flex e customizadas)
+        val detectedCategories = detectCategories(normalized, settings)
+        val categoryExclusionCheck = checkCategoryExclusion(detectedCategories, settings)
+        if (categoryExclusionCheck != null) {
+            return LocalClassificationResult.Rejected(
+                reason = DiscardReason.CATEGORY_EXCLUDED,
+                detail = categoryExclusionCheck
+            )
+        }
+        val primaryCategory = detectedCategories.firstOrNull() ?: "Geral"
+
+        // 7. Identificar turnos e abreviações (padrão + sinônimos customizados)
+        val detectedShifts = detectShifts(normalized, settings)
+        val shiftSummary = detectedShifts.joinToString(" / ")
+
+        val hasMedicalContext = medicalContextRegex.containsMatchIn(normalized) || detectedCategories.isNotEmpty()
+        val wordCount = normalized.split(" ").count { it.isNotBlank() }
+
+        // 8. Decisão clara: Oferta Válida
+        if (hasStrongOfferVerb && (detectedShifts.isNotEmpty() || hasMedicalContext)) {
+            return LocalClassificationResult.ValidOffer(
+                detectedShift = shiftSummary.ifBlank { "Plantão" },
+                detectedCategory = primaryCategory,
+                confidenceReason = "Verbo de passagem/oferta + turno/contexto detectado"
+            )
+        }
+
+        // Mensagens curtas típicas de grupo de plantão: ex. "SN hoje", "TSN amanhã UPA", "M/T clínico"
+        if (detectedShifts.isNotEmpty() && hasMedicalContext && wordCount <= 14 && !hasNegativeIntent) {
+            // Se houver menção explícita a turno + hoje/amanhã/dia/local sem sinal de pergunta de busca
+            val hasTimeOrPlace = Regex("\\b(hoje|amanha|sabado|domingo|segunda|terca|quarta|quinta|sexta|\\d{1,2}/\\d{1,2}|upa|ps|hosp|ubs|ama|r\\$)\\b")
+                .containsMatchIn(normalized)
+            if (hasTimeOrPlace || wordCount <= 5) {
+                return LocalClassificationResult.ValidOffer(
+                    detectedShift = shiftSummary,
+                    detectedCategory = primaryCategory,
+                    confidenceReason = "Formato direto de passagem de plantão ($shiftSummary)"
+                )
+            }
+            return LocalClassificationResult.Ambiguous(
+                candidateShift = shiftSummary,
+                candidateCategory = primaryCategory,
+                ambiguityReason = "Turno identificado ($shiftSummary) sem verbo explícito de oferta"
+            )
+        }
+
+        // 9. Casos ambíguos (bons candidatos para IA no modo Híbrido)
+        if (hasStrongOfferVerb || detectedShifts.isNotEmpty() || hasMedicalContext) {
+            // Evita enviar saudações soltas ("bom dia pessoal") para a IA
+            if (isPureGreeting(normalized)) {
+                return LocalClassificationResult.Rejected(
+                    reason = DiscardReason.NO_SHIFT_MATCH,
+                    detail = "Saudação ou conversa comum sem oferta"
+                )
+            }
+            return LocalClassificationResult.Ambiguous(
+                candidateShift = shiftSummary.ifBlank { "Plantão" },
+                candidateCategory = primaryCategory,
+                ambiguityReason = "Contexto de plantão/turno detectado, mas intenção não conclusiva localmente"
+            )
+        }
+
+        // 10. Sem correspondência
+        return LocalClassificationResult.Rejected(
+            reason = DiscardReason.NO_SHIFT_MATCH,
+            detail = "Sem turno, categoria ou expressão de passagem de plantão"
+        )
+    }
+
+    private fun isNoiseMessage(raw: String, normalized: String): Boolean {
+        if (normalized.isBlank()) return true
+        // Somente emojis ou pontuação
+        if (normalized.none { it.isLetterOrDigit() }) return true
+        if (normalized in noiseExactPatterns) return true
+        if (noisePrefixPatterns.any { normalized.startsWith(it) }) return true
+        if (mediaEmojiPrefixRegex.matches(raw.trim())) return true
+        return false
+    }
+
+    private fun isPureGreeting(normalized: String): Boolean {
+        val greetingRegex = Regex("^(bom\\s+dia|boa\\s+tarde|boa\\s+noite|ola|oi|e\\s+ai|tudo\\s+bem|pessoal|galera|doutores?|colegas?)[\\s,!?.]*$")
+        return greetingRegex.matches(normalized)
+    }
+
+    private fun detectCategories(normalized: String, settings: AppSettings): List<String> {
+        val found = mutableListOf<String>()
+        if (pediatriaRegex.containsMatchIn(normalized)) found.add("Pediatria")
+        if (clinicoRegex.containsMatchIn(normalized)) found.add("Clínico")
+        if (flexRegex.containsMatchIn(normalized)) found.add("Flex")
+
+        for (custom in settings.customCategoryKeywords) {
+            val normCustom = TextNormalizer.normalize(custom)
+            if (normCustom.isNotBlank() && normalized.contains(normCustom)) {
+                found.add(custom.trim())
+            }
+        }
+        return found.distinct()
+    }
+
+    private fun checkCategoryExclusion(detectedCategories: List<String>, settings: AppSettings): String? {
+        if (detectedCategories.isEmpty()) return null
+
+        val allowed = mutableSetOf<String>()
+        if (settings.includeClinico) allowed.add("Clínico")
+        if (settings.includePediatria) allowed.add("Pediatria")
+        if (settings.includeFlex) allowed.add("Flex")
+        allowed.addAll(settings.customCategoryKeywords.map { it.trim() }.filter { it.isNotBlank() })
+
+        // Se todas as categorias identificadas na mensagem estiverem excluídas, descarta
+        val hasAnyAllowed = detectedCategories.any { it in allowed }
+        if (!hasAnyAllowed) {
+            return "Categoria excluída nas configurações: ${detectedCategories.joinToString(", ")}"
+        }
+        return null
+    }
+
+    private fun detectShifts(normalized: String, settings: AppSettings): List<String> {
+        val enabledNorm = settings.enabledShifts.map { TextNormalizer.normalize(it).uppercase() }.toSet()
+        val found = mutableListOf<String>()
+
+        for ((shiftCode, regex) in shiftPatterns) {
+            val codeKey = TextNormalizer.normalize(shiftCode).uppercase()
+            if (codeKey in enabledNorm && regex.containsMatchIn(normalized)) {
+                // Evita duplicar M/T quando MT já foi detectado e T/SN quando TSN já foi detectado
+                if (shiftCode == "M" && "MT" in found) continue
+                if (shiftCode == "T" && ("MT" in found || "TSN" in found)) continue
+                if (shiftCode == "SN" && "TSN" in found) continue
+                if (shiftCode == "N" && ("SN" in found || "TSN" in found)) continue
+                found.add(shiftCode)
+            }
+        }
+
+        for (customShift in settings.customShiftKeywords) {
+            val normCustom = TextNormalizer.normalize(customShift)
+            if (normCustom.isNotBlank()) {
+                val pattern = Regex("\\b${Regex.escape(normCustom)}\\b")
+                if (pattern.containsMatchIn(normalized)) {
+                    found.add(customShift.trim().uppercase())
+                }
+            }
+        }
+
+        return found.distinct()
+    }
+}
