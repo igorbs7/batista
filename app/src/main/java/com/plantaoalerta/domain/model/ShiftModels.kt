@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 enum class ApprovalMethod(val label: String) {
     LOCAL("Local"),
     AI("IA"),
+    LOCAL_AI("IA Local"),
     FALLBACK("Fallback"),
     TEST("Teste")
 }
@@ -28,18 +29,19 @@ enum class DiscardReason(val label: String, val description: String) {
     MONITORING_PAUSED("Monitoramento Pausado", "Monitoramento desativado pelo usuário ou Tile"),
     QUIET_HOURS("Horário de Silêncio", "Dentro da janela de silêncio agendada"),
     APP_NOT_MONITORED("App Não Monitorado", "Pacote fora da lista de apps selecionados"),
-    OUTSIDE_WHITELIST("Fora da Whitelist", "Grupo/remetente não está na whitelist configurada"),
+    OUTSIDE_WHITELIST("Fora da Whitelist", "Grupo/remetente não corresponde estritamente à whitelist"),
     GROUP_BLACKLISTED("Grupo na Blacklist", "Grupo/remetente bloqueado na blacklist"),
     RULE_PAUSED("Regra Pausada", "Monitoramento pausado temporariamente para esta regra/grupo"),
     DUPLICATE("Duplicata", "Mensagem idêntica já recebida dentro da janela de deduplicação"),
     NOISE_MEDIA("Ruído / Mídia", "Áudio, figurinha, imagem sem legenda ou chamada"),
     QUOTED_REPLY_NON_OFFER("Resposta Citada", "Resposta curta/fechamento citando mensagem antiga"),
     NEGATIVE_INTENT("Intenção Negativa", "Pedido de plantão, disponibilidade pessoal ou já fechado"),
+    SEMANTIC_EXCLUSION("Exclusão Semântica", "Caso clínico, uso figurado de 'reforço', promoção, curso ou link"),
     CATEGORY_EXCLUDED("Categoria Excluída", "Tipo de plantão desabilitado nas configurações"),
     KEYWORD_BLACKLISTED("Blacklist de Termos", "Contém palavra-chave ou local excluído"),
-    NO_SHIFT_MATCH("Sem Oferta/Turno", "Não identificada oferta ou turno de plantão"),
+    NO_SHIFT_MATCH("Sem Oferta/Turno", "Conversa comum ou sem contexto real de oferta de plantão"),
     AI_REJECTED("IA: Falso Positivo", "Classificador IA determinou que não é oferta disponível"),
-    AI_TIMEOUT_DISCARDED("Falha/Timeout IA", "Erro de rede ou timeout da IA (política: descartar)")
+    AI_TIMEOUT_DISCARDED("Falha/Erro IA (Fallback)", "Descartado silenciosamente por timeout, erro HTTP, JSON inválido ou modelo indisponível")
 }
 
 @Serializable
@@ -54,6 +56,7 @@ data class ShiftAlertPayload(
     val detectedShift: String,
     val detectedCategory: String,
     val approvalMethod: ApprovalMethod,
+    val aiModelUsed: String = "",
     val timestamp: Long = System.currentTimeMillis(),
     val isTest: Boolean = false
 )

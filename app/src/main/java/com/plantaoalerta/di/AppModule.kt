@@ -49,6 +49,7 @@ object AppModule {
             PlantaoDatabase::class.java,
             PlantaoDatabase.DATABASE_NAME
         )
+            .addMigrations(PlantaoDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
 

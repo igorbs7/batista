@@ -36,6 +36,9 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
     @Inject
     lateinit var pendingIntentRegistry: PendingIntentRegistry
 
+    @Inject
+    lateinit var listenerStateMonitor: NotificationListenerStateMonitor
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
@@ -65,10 +68,40 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
         "ongoing voice call"
     )
 
+    /**
+     * Pacotes de e-mail, lojas e apps promocionais bloqueados por padrão mesmo se o modo
+     * "qualquer app" estiver marcado (só entram se adicionados explicitamente em monitoredPackages).
+     */
+    private val blockedPromotionalPackages = setOf(
+        "com.alibaba.aliexpresshd",
+        "com.mercadolibre",
+        "com.amazon.mShop.android.shopping",
+        "com.shopee.br",
+        "com.zzkko", // Shein
+        "com.google.android.gm",
+        "com.microsoft.office.outlook",
+        "com.yahoo.mobile.client.android.mail",
+        "com.medcof.app",
+        "br.com.medcof",
+        "com.medcof.qbank"
+    )
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        listenerStateMonitor.markConnected()
+    }
+
+    override fun onListenerDisconnected() {
+        listenerStateMonitor.markDisconnected()
+        super.onListenerDisconnected()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        // Nunca monitora o próprio app
         if (sbn.packageName == packageName) return
+
+        // Marca conectado caso o sistema tenha religado silenciosamente o listener
+        listenerStateMonitor.markConnected()
 
         val notification = sbn.notification ?: return
 
@@ -82,21 +115,26 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        val appName = resolveAppLabel(sbn.packageName)
-        val extractedMessages = extractIndividualMessages(sbn, appName)
-        if (extractedMessages.isEmpty()) return
-
-        // Mantém sempre a PendingIntent mais recente desta conversa atualizada no registro
-        val firstGroup = extractedMessages.first().groupTitle
-        pendingIntentRegistry.registerLatestForNotification(
-            notificationKey = sbn.key,
-            packageName = sbn.packageName,
-            groupTitle = firstGroup,
-            pendingIntent = notification.contentIntent
-        )
-
         serviceScope.launch {
             val settings = repository.getSettings()
+
+            // 3. Restrição estrita de aplicativos selecionados (antes de extrair ou chamar IA)
+            if (!isPackageAllowed(sbn.packageName, settings)) {
+                return@launch
+            }
+
+            val appName = resolveAppLabel(sbn.packageName)
+            val extractedMessages = extractIndividualMessages(sbn, appName)
+            if (extractedMessages.isEmpty()) return@launch
+
+            val firstGroup = extractedMessages.first().groupTitle
+            pendingIntentRegistry.registerLatestForNotification(
+                notificationKey = sbn.key,
+                packageName = sbn.packageName,
+                groupTitle = firstGroup,
+                pendingIntent = notification.contentIntent
+            )
+
             for (msg in extractedMessages) {
                 processSingleMessage(sbn, msg, settings)
             }
@@ -104,8 +142,33 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        listenerStateMonitor.markDisconnected()
         super.onDestroy()
         serviceScope.cancel()
+    }
+
+    private fun isPackageAllowed(pkg: String, settings: AppSettings): Boolean {
+        val explicitlySelected = pkg in settings.monitoredPackages
+        if (!settings.monitorAllApps) {
+            return explicitlySelected
+        }
+        // Mesmo em "qualquer app", bloqueia e-mail, lojas e apps promocionais (MedCof, AliExpress, etc.)
+        if (!explicitlySelected && isPromotionalOrNonChatPackage(pkg)) {
+            return false
+        }
+        return true
+    }
+
+    private fun isPromotionalOrNonChatPackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        if (lower in blockedPromotionalPackages) return true
+        return lower.contains("medcof") ||
+            lower.contains("aliexpress") ||
+            lower.contains("shopee") ||
+            lower.contains("mercadolibre") ||
+            lower.contains("amazon.mshop") ||
+            lower.contains(".mail") ||
+            lower.endsWith(".gm")
     }
 
     private suspend fun processSingleMessage(
@@ -113,11 +176,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
         msg: ExtractedNotificationMessage,
         settings: AppSettings
     ) {
-        // Verifica app monitorado
-        if (!settings.monitorAllApps && msg.packageName !in settings.monitoredPackages) {
-            return
-        }
-
         // Verifica textos típicos de status do app (ex: "Procurando novas mensagens")
         val normText = TextNormalizer.normalize(msg.messageText)
         if (statusTextBlacklist.any { normText.contains(it) }) {
@@ -176,7 +234,7 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        // Verifica Whitelist / Blacklist de grupos/contatos (ANTES de chamar IA ou dedup)
+        // Verifica Whitelist estrita / Blacklist de grupos (ANTES de acionar motor ou IA)
         val sourceCheckFailure = checkSourceWhitelistOrBlacklist(msg.groupTitle, msg.senderName, settings)
         if (sourceCheckFailure != null) {
             repository.logIgnoredMessage(
@@ -224,10 +282,10 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
                     detectedCategory = decision.detectedCategory,
                     approvalMethod = decision.approvalMethod,
                     approvalDetail = decision.detail,
+                    aiModelUsed = decision.aiModelUsed,
                     isTest = false
                 )
 
-                // Registra PendingIntent original associada ao alerta criado
                 pendingIntentRegistry.registerForAlert(
                     alertId = payload.alertId,
                     notificationKey = msg.notificationKey,
@@ -236,7 +294,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
                     pendingIntent = sbn.notification.contentIntent
                 )
 
-                // Dispara alarme persistente em tela cheia (enfileirando FIFO se já houver outro ativo)
                 AlarmForegroundService.enqueueAlert(applicationContext, payload)
             }
 
@@ -255,10 +312,63 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
     }
 
     /**
-     * Extrai cada mensagem individualmente de notificações agrupadas usando
-     * NotificationCompat.MessagingStyle e o extra `android.messages`, evitando concatenação
-     * ou perda de texto em grupos movimentados.
+     * Correspondência estrita para Whitelist / Blacklist:
+     * Na Whitelist, exige igualdade normalizada exata OU correspondência com fronteiras de palavra (\b)
+     * no título do grupo/conversa (evitando disparos acidentais por substrings soltas).
      */
+    private fun checkSourceWhitelistOrBlacklist(
+        groupTitle: String,
+        senderName: String,
+        settings: AppSettings
+    ): Pair<DiscardReason, String>? {
+        val normGroup = TextNormalizer.normalize(groupTitle)
+        val normSender = TextNormalizer.normalize(senderName)
+        val isDirectChat = normGroup == normSender
+
+        return when (settings.sourceFilterMode) {
+            SourceFilterMode.WHITELIST -> {
+                if (settings.whitelistedGroups.isEmpty()) {
+                    return DiscardReason.OUTSIDE_WHITELIST to
+                        "Whitelist vazia — adicione seus grupos de plantão nas configurações"
+                }
+                val matched = settings.whitelistedGroups.any { entry ->
+                    val normEntry = TextNormalizer.normalize(entry)
+                    if (normEntry.isBlank()) return@any false
+                    matchesStrictGroup(normGroup, normEntry) ||
+                        (isDirectChat && matchesStrictGroup(normSender, normEntry))
+                }
+                if (!matched) {
+                    DiscardReason.OUTSIDE_WHITELIST to "Origem \"$groupTitle\" fora da whitelist estrita"
+                } else {
+                    null
+                }
+            }
+
+            SourceFilterMode.BLACKLIST -> {
+                val blocked = settings.blacklistedGroups.firstOrNull { entry ->
+                    val normEntry = TextNormalizer.normalize(entry)
+                    normEntry.isNotBlank() &&
+                        (matchesStrictGroup(normGroup, normEntry) || matchesStrictGroup(normSender, normEntry))
+                }
+                if (blocked != null) {
+                    DiscardReason.GROUP_BLACKLISTED to "Origem bloqueada pela blacklist: \"$blocked\""
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun matchesStrictGroup(normalizedTarget: String, normalizedEntry: String): Boolean {
+        if (normalizedTarget == normalizedEntry) return true
+        // Para entradas com >= 4 caracteres, permite match apenas em fronteiras completas de palavra
+        if (normalizedEntry.length >= 4) {
+            val boundaryRegex = Regex("(^|\\b)${Regex.escape(normalizedEntry)}(\\b|$)")
+            return boundaryRegex.containsMatchIn(normalizedTarget)
+        }
+        return false
+    }
+
     private fun extractIndividualMessages(
         sbn: StatusBarNotification,
         appName: String
@@ -272,7 +382,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
 
         val results = mutableListOf<ExtractedNotificationMessage>()
 
-        // 1. Tenta extrair via NotificationCompat.MessagingStyle (lê android.messages estruturado)
         val messagingStyle = runCatching {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         }.getOrNull()
@@ -306,7 +415,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
             return results
         }
 
-        // 2. Fallback direto para o extra raw `android.messages` (Parcelable[] de Bundles)
         val rawMessages = getRawMessagesBundles(extras)
         if (!rawMessages.isNullOrEmpty()) {
             for (bundle in rawMessages) {
@@ -333,7 +441,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
             return results
         }
 
-        // 3. Fallback padrão (EXTRA_BIG_TEXT / EXTRA_TEXT / EXTRA_TEXT_LINES)
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
         if (!textLines.isNullOrEmpty()) {
             for (line in textLines) {
@@ -362,7 +469,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
         val regularText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
         val chosenText = bigText?.takeIf { it.isNotBlank() } ?: regularText.orEmpty()
         if (chosenText.isNotBlank()) {
-            // Se título tiver formato "GRUPO: Remetente", separa grupo e remetente
             val (groupName, senderName) = splitGroupAndSenderFromTitle(fallbackTitle)
             results.add(
                 ExtractedNotificationMessage(
@@ -402,47 +508,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
         return bundle.getCharSequence("sender")?.toString()?.takeIf { it.isNotBlank() }
     }
 
-    private fun checkSourceWhitelistOrBlacklist(
-        groupTitle: String,
-        senderName: String,
-        settings: AppSettings
-    ): Pair<DiscardReason, String>? {
-        val normGroup = TextNormalizer.normalize(groupTitle)
-        val normSender = TextNormalizer.normalize(senderName)
-
-        return when (settings.sourceFilterMode) {
-            SourceFilterMode.WHITELIST -> {
-                if (settings.whitelistedGroups.isEmpty()) {
-                    return DiscardReason.OUTSIDE_WHITELIST to
-                        "Whitelist vazia — adicione seus grupos de plantão nas configurações"
-                }
-                val matched = settings.whitelistedGroups.any { entry ->
-                    val normEntry = TextNormalizer.normalize(entry)
-                    normEntry.isNotBlank() &&
-                        (normGroup.contains(normEntry) || normSender.contains(normEntry))
-                }
-                if (!matched) {
-                    DiscardReason.OUTSIDE_WHITELIST to "Origem \"$groupTitle\" fora da whitelist"
-                } else {
-                    null
-                }
-            }
-
-            SourceFilterMode.BLACKLIST -> {
-                val blocked = settings.blacklistedGroups.firstOrNull { entry ->
-                    val normEntry = TextNormalizer.normalize(entry)
-                    normEntry.isNotBlank() &&
-                        (normGroup.contains(normEntry) || normSender.contains(normEntry))
-                }
-                if (blocked != null) {
-                    DiscardReason.GROUP_BLACKLISTED to "Origem bloqueada pela blacklist: \"$blocked\""
-                } else {
-                    null
-                }
-            }
-        }
-    }
-
     private fun isSystemStatusOrServiceNotification(notification: Notification): Boolean {
         val flags = notification.flags
         if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return true
@@ -463,7 +528,6 @@ class PlantaoNotificationListenerService : NotificationListenerService() {
     }
 
     private fun cleanGroupTitle(rawTitle: String): String {
-        // Remove contadores automáticos do WhatsApp como "UPA HORIZONTE (3 mensagens)"
         return rawTitle
             .replace(Regex("\\s*\\(\\d+\\s+mensage(m|ns)\\)\\s*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\(\\d+\\s+messages?\\)\\s*$", RegexOption.IGNORE_CASE), "")

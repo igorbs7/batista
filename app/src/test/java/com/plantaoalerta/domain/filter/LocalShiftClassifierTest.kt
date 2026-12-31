@@ -1,9 +1,11 @@
 package com.plantaoalerta.domain.filter
 
+import com.plantaoalerta.domain.ai.dto.AiJsonResponseParser
 import com.plantaoalerta.domain.model.AppSettings
 import com.plantaoalerta.domain.model.DiscardReason
 import com.plantaoalerta.domain.model.LocalClassificationResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +30,40 @@ class LocalShiftClassifierTest {
         assertTrue(result is LocalClassificationResult.ValidOffer)
         val valid = result as LocalClassificationResult.ValidOffer
         assertEquals("TSN", valid.detectedShift)
+    }
+
+    @Test
+    fun `descarta opinioes e conversa comum localmente sem enviar para IA`() {
+        val messages = listOf(
+            "Segunda e sexta são dias terríveis",
+            "O reforço TSN também foi uma ideia brilhante",
+            "Acho que o plantão ontem foi muito cheio"
+        )
+        for (msg in messages) {
+            val result = classifier.classify(msg, defaultSettings)
+            assertTrue("Esperava descarte local imediato para: $msg (foi $result)", result is LocalClassificationResult.Rejected)
+        }
+    }
+
+    @Test
+    fun `bloqueia exclusoes semanticas de caso clinico, reforco figurado e promocoes`() {
+        val semanticCases = listOf(
+            "Passando caso de paciente suspeito de dengue pro chefe",
+            "Passo caso do leito 4 para o plantonista",
+            "Reforço o pedido para preencherem a folha de ponto",
+            "Reforço que amanhã teremos reunião de escala",
+            "Mensagem para reforçar a escala do mês",
+            "Último dia de Black November MedCof com desconto no extensivo de residência!",
+            "Seu pacote do AliExpress: pedido a caminho, entrega hoje",
+            "Confira o ranking do simulado em https://medcof.com.br/ranking",
+            "Entre no bot do grupo em t.me/ofertas_med",
+            "Aproveite por apenas R$ 99,90 antes que expira"
+        )
+        for (msg in semanticCases) {
+            val result = classifier.classify(msg, defaultSettings)
+            assertTrue("Esperava exclusão semântica para: $msg (foi $result)", result is LocalClassificationResult.Rejected)
+            assertEquals(DiscardReason.SEMANTIC_EXCLUSION, (result as LocalClassificationResult.Rejected).reason)
+        }
     }
 
     @Test
@@ -77,6 +113,31 @@ class LocalShiftClassifierTest {
             assertTrue("Esperava ruído para: $msg", result is LocalClassificationResult.Rejected)
             assertEquals(DiscardReason.NOISE_MEDIA, (result as LocalClassificationResult.Rejected).reason)
         }
+    }
+
+    @Test
+    fun `parser JSON tolerante extrai JSON dentro de markdown e texto extra`() {
+        val rawMarkdown = """
+            Claro! Aqui está a classificação:
+            ```json
+            {"oferta": true, "turno": "sn"}
+            ```
+            Espero ter ajudado.
+        """.trimIndent()
+
+        val parsed = AiJsonResponseParser.parseOfferResponse(rawMarkdown)
+        assertTrue(parsed.isSuccess)
+        assertTrue(parsed.getOrThrow().oferta)
+        assertEquals("SN", parsed.getOrThrow().turno)
+
+        val rawStringBool = """Resposta: {"oferta": "false", "turno": "OUTRO"}"""
+        val parsedFalse = AiJsonResponseParser.parseOfferResponse(rawStringBool)
+        assertTrue(parsedFalse.isSuccess)
+        assertFalse(parsedFalse.getOrThrow().oferta)
+        assertEquals("Plantão", parsedFalse.getOrThrow().turno)
+
+        val invalid = AiJsonResponseParser.parseOfferResponse("Desculpe, não entendi.")
+        assertTrue(invalid.isFailure)
     }
 
     @Test

@@ -17,15 +17,20 @@ enum class FilterMode {
 }
 
 @Serializable
-enum class AiProvider {
-    GEMINI,
-    OPENAI
+enum class AiProvider(val displayName: String, val defaultModel: String, val defaultBaseUrl: String) {
+    GEMINI("Google Gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com"),
+    OPENAI("OpenAI / ChatGPT", "gpt-4o-mini", "https://api.openai.com/v1"),
+    ANTHROPIC("Anthropic / Claude", "claude-3-5-haiku-latest", "https://api.anthropic.com/v1"),
+    OPENAI_COMPATIBLE("Groq / OpenRouter / Outro", "llama-3.1-8b-instant", "https://api.groq.com/openai/v1"),
+    LOCAL_ON_DEVICE("Modelo Local (Offline / On-Device)", "", "")
 }
 
 @Serializable
 enum class AiFallbackPolicy {
-    TREAT_AS_VALID,
-    DISCARD
+    /** Padrão obrigatório: descarta silenciosamente em caso de falha/timeout/erro da IA */
+    DISCARD,
+    /** Mantido apenas para compatibilidade de deserialização de backups antigos; tratado como DISCARD */
+    TREAT_AS_VALID
 }
 
 @Serializable
@@ -66,7 +71,6 @@ data class QuietWindow(
         return if (startMinutes <= endMinutes) {
             day in daysOfWeek && currentMinutes in startMinutes until endMinutes
         } else {
-            // Intervalo que atravessa a meia-noite (ex: 23:00 às 06:00)
             val prevDay = if (day == Calendar.SUNDAY) Calendar.SATURDAY else day - 1
             (day in daysOfWeek && currentMinutes >= startMinutes) ||
                 (prevDay in daysOfWeek && currentMinutes < endMinutes)
@@ -86,12 +90,17 @@ data class AppSettings(
     val dedupWindowMinutes: Int = 5,
     val quietWindows: List<QuietWindow> = listOf(QuietWindow()),
 
-    // Motor de filtragem
+    // Motor de filtragem e gestão de modelos (Nuvem e Local)
     val filterMode: FilterMode = FilterMode.HYBRID,
     val aiProvider: AiProvider = AiProvider.GEMINI,
     val aiModel: String = "gemini-2.5-flash",
+    val customAiBaseUrl: String = "https://api.groq.com/openai/v1",
     val aiTimeoutSeconds: Int = 3,
-    val aiFallbackPolicy: AiFallbackPolicy = AiFallbackPolicy.TREAT_AS_VALID,
+    val aiFallbackPolicy: AiFallbackPolicy = AiFallbackPolicy.DISCARD,
+    val cachedCloudModels: Map<String, List<String>> = emptyMap(),
+    val selectedLocalModelId: String = "",
+    val localCatalogUrl: String = DEFAULT_LOCAL_CATALOG_URL,
+    val cachedLocalCatalogJson: String = "",
 
     // Categorias e turnos
     val includeClinico: Boolean = true,
@@ -136,6 +145,13 @@ data class AppSettings(
         return quietWindows.any { it.isActiveAt(now) }
     }
 
+    fun effectiveBaseUrl(): String {
+        return when (aiProvider) {
+            AiProvider.OPENAI_COMPATIBLE -> customAiBaseUrl.trim().trimEnd('/').ifBlank { aiProvider.defaultBaseUrl }
+            else -> aiProvider.defaultBaseUrl
+        }
+    }
+
     companion object {
         val DEFAULT_MONITORED_PACKAGES = setOf(
             "com.whatsapp",
@@ -146,5 +162,8 @@ data class AppSettings(
         val DEFAULT_SHIFTS = setOf(
             "M", "T", "N", "MT", "SN", "TSN", "REFORÇO", "12H", "24H", "6H"
         )
+
+        const val DEFAULT_LOCAL_CATALOG_URL =
+            "https://huggingface.co/datasets/plantaoalerta/litert-catalog/resolve/main/models.json"
     }
 }

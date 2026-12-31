@@ -1,6 +1,8 @@
 package com.plantaoalerta.ui.history
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,11 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,11 +43,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,7 +124,6 @@ private fun ShiftAlertsTabContent(
     val dateFormat = remember { SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Barra de busca por grupo/remetente/texto + botão limpar histórico
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -151,7 +157,6 @@ private fun ShiftAlertsTabContent(
             }
         }
 
-        // Chips de filtro: Data
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -168,7 +173,6 @@ private fun ShiftAlertsTabContent(
             }
         }
 
-        // Chips de filtro: Turno & Status
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -231,6 +235,9 @@ private fun ShiftHistoryCard(
     alert: ShiftAlertEntity,
     formattedTime: String
 ) {
+    var expanded by rememberSaveable(alert.id) { mutableStateOf(false) }
+    var isTextTruncated by remember(alert.id) { mutableStateOf(false) }
+
     val actionColor = when (alert.actionTaken) {
         AlertActionTaken.OPENED -> PlantaoColors.GreenBorder
         AlertActionTaken.SNOOZED -> PlantaoColors.YellowBorder
@@ -243,14 +250,23 @@ private fun ShiftHistoryCard(
     val methodColor = when (alert.approvalMethod) {
         ApprovalMethod.LOCAL -> Color(0xFF34D399)
         ApprovalMethod.AI -> Color(0xFFA78BFA)
+        ApprovalMethod.LOCAL_AI -> Color(0xFF60A5FA)
         ApprovalMethod.FALLBACK -> Color(0xFFFBBF24)
         ApprovalMethod.TEST -> Color(0xFF38BDF8)
     }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = PlantaoColors.SurfaceCard),
-        border = BorderStroke(1.dp, PlantaoColors.BorderSubtle),
-        shape = RoundedCornerShape(14.dp)
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (expanded) PlantaoColors.PurpleAccent.copy(alpha = 0.65f) else PlantaoColors.BorderSubtle
+        ),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { expanded = !expanded }
+            .animateContentSize()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -263,7 +279,7 @@ private fun ShiftHistoryCard(
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
-                    maxLines = 1,
+                    maxLines = if (expanded) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -285,14 +301,66 @@ private fun ShiftHistoryCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
+            // Texto integral preservado: na lista mostra prévia limpa e expande 100% sem truncamento ao tocar
             Text(
                 text = alert.originalMessage,
                 color = Color(0xFFE4E4E7),
                 fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis
+                lineHeight = 19.sp,
+                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                onTextLayout = { layoutResult ->
+                    if (!expanded) {
+                        isTextTruncated = layoutResult.hasVisualOverflow
+                    }
+                }
             )
+
+            if (isTextTruncated || expanded) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = PlantaoColors.PurpleAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (expanded) "Recolher detalhes" else "Toque para ler mensagem completa",
+                        color = PlantaoColors.PurpleAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (expanded) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = PlantaoColors.BorderSubtle
+                )
+                Text(
+                    text = buildString {
+                        append("Origem: ${alert.appName}")
+                        if (alert.aiModelUsed.isNotBlank()) {
+                            append(" • Motor: ${alert.aiModelUsed}")
+                        }
+                    },
+                    color = PlantaoColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                if (alert.approvalDetail.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Motivo: ${alert.approvalDetail}",
+                        color = PlantaoColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -335,7 +403,7 @@ private fun DiagnosticLogTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Buffer circular das últimas 30 mensagens descartadas para calibração dos filtros.",
+                text = "Buffer circular das últimas 30 mensagens descartadas (texto resumido em até 160 chars) para calibração.",
                 color = PlantaoColors.TextSecondary,
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f)
@@ -388,7 +456,7 @@ private fun IgnoredMessageCard(
 ) {
     val reasonColor = when (item.discardReason) {
         DiscardReason.OUTSIDE_WHITELIST, DiscardReason.GROUP_BLACKLISTED -> PlantaoColors.YellowBorder
-        DiscardReason.KEYWORD_BLACKLISTED, DiscardReason.CATEGORY_EXCLUDED -> PlantaoColors.RedBorder
+        DiscardReason.KEYWORD_BLACKLISTED, DiscardReason.CATEGORY_EXCLUDED, DiscardReason.SEMANTIC_EXCLUSION -> PlantaoColors.RedBorder
         DiscardReason.DUPLICATE -> PlantaoColors.LightBlueBorder
         DiscardReason.QUIET_HOURS, DiscardReason.MONITORING_PAUSED, DiscardReason.RULE_PAUSED -> PlantaoColors.PurpleBorder
         DiscardReason.AI_REJECTED, DiscardReason.AI_TIMEOUT_DISCARDED -> Color(0xFFF97316)
@@ -443,7 +511,7 @@ private fun IgnoredMessageCard(
                     text = item.reasonDetail,
                     color = PlantaoColors.TextMuted,
                     fontSize = 11.sp,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )

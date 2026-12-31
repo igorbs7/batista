@@ -1,5 +1,18 @@
+# ===== Proteção explícita contra ofuscação (ProGuard / R8) =====
+
+# Preserva todas as classes e membros anotados com @androidx.annotation.Keep
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
+
+# Preserva DTOs de resposta da IA (oferta/turno), listagem dinâmica de modelos e catálogo JSON local
+-keep class com.plantaoalerta.domain.ai.dto.** { *; }
+-keep class com.plantaoalerta.domain.model.** { *; }
+-keep class com.plantaoalerta.data.local.backup.** { *; }
+
 # Kotlinx Serialization
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -15,7 +28,13 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Room
+# LiteRT / MediaPipe LLM Inference API (JNI nativo)
+-keep class com.google.mediapipe.** { *; }
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn com.google.mediapipe.**
+-dontwarn org.tensorflow.lite.**
+
+# Room Database
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
 

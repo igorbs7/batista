@@ -59,6 +59,7 @@ class PlantaoRepository @Inject constructor(
         detectedCategory: String,
         approvalMethod: ApprovalMethod,
         approvalDetail: String,
+        aiModelUsed: String = "",
         isTest: Boolean = false
     ): ShiftAlertPayload {
         val now = System.currentTimeMillis()
@@ -69,14 +70,15 @@ class PlantaoRepository @Inject constructor(
                 appName = appName,
                 groupTitle = groupTitle,
                 senderName = senderName,
-                originalMessage = originalMessage,
+                originalMessage = originalMessage, // Texto completo e integral (sem truncamento)
                 detectedShift = detectedShift,
                 detectedCategory = detectedCategory,
                 approvalMethod = approvalMethod,
                 approvalDetail = approvalDetail,
                 actionTaken = AlertActionTaken.PENDING,
                 notificationKey = notificationKey,
-                isTest = isTest
+                isTest = isTest,
+                aiModelUsed = aiModelUsed
             )
         )
         return ShiftAlertPayload(
@@ -90,6 +92,7 @@ class PlantaoRepository @Inject constructor(
             detectedShift = detectedShift,
             detectedCategory = detectedCategory,
             approvalMethod = approvalMethod,
+            aiModelUsed = aiModelUsed,
             timestamp = now,
             isTest = isTest
         )
@@ -110,6 +113,11 @@ class PlantaoRepository @Inject constructor(
         reason: DiscardReason,
         detail: String
     ) {
+        val summarizedText = if (messageText.length > 160) {
+            messageText.take(157).trimEnd() + "..."
+        } else {
+            messageText
+        }
         ignoredMessageDao.insertAndTrim(
             IgnoredMessageEntity(
                 timestamp = System.currentTimeMillis(),
@@ -117,9 +125,9 @@ class PlantaoRepository @Inject constructor(
                 appName = appName,
                 groupTitle = groupTitle,
                 senderName = senderName,
-                messageText = messageText.take(400),
+                messageText = summarizedText,
                 discardReason = reason,
-                reasonDetail = detail.take(240)
+                reasonDetail = detail.take(260)
             )
         )
     }

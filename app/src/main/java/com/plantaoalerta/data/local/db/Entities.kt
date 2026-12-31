@@ -1,5 +1,6 @@
 package com.plantaoalerta.data.local.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -23,6 +24,7 @@ data class ShiftAlertEntity(
     val appName: String,
     val groupTitle: String,
     val senderName: String,
+    /** Texto completo e integral da mensagem que deflagrou o alarme (sem truncamento) */
     val originalMessage: String,
     val detectedShift: String,
     val detectedCategory: String,
@@ -31,7 +33,10 @@ data class ShiftAlertEntity(
     val actionTaken: AlertActionTaken = AlertActionTaken.PENDING,
     val actionTimestamp: Long? = null,
     val notificationKey: String,
-    val isTest: Boolean = false
+    val isTest: Boolean = false,
+    /** Adicionado na versão 2 do Room (MIGRATION_1_2) */
+    @ColumnInfo(defaultValue = "")
+    val aiModelUsed: String = ""
 )
 
 @Entity(
@@ -46,6 +51,7 @@ data class IgnoredMessageEntity(
     val appName: String,
     val groupTitle: String,
     val senderName: String,
+    /** Armazenamento resumido (até 160 caracteres) para manter o buffer de diagnóstico leve */
     val messageText: String,
     val discardReason: DiscardReason,
     val reasonDetail: String

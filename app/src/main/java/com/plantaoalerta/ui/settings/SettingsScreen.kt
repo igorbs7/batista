@@ -28,28 +28,43 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,7 +85,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.plantaoalerta.data.local.db.PauseScope
-import com.plantaoalerta.domain.model.AiFallbackPolicy
+import com.plantaoalerta.domain.ai.LocalModelDownloadState
+import com.plantaoalerta.domain.ai.ModelDownloadStatus
+import com.plantaoalerta.domain.ai.dto.LocalModelItemDto
+import com.plantaoalerta.domain.model.AiConnectionTestResult
 import com.plantaoalerta.domain.model.AiProvider
 import com.plantaoalerta.domain.model.AppSettings
 import com.plantaoalerta.domain.model.FilterMode
@@ -83,7 +101,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onOpenPermissions: () -> Unit,
@@ -92,26 +110,17 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val aiState by viewModel.aiState.collectAsState()
     val settings = uiState.settings
 
-    LaunchedEffect(uiState.feedbackMessage) {
-        uiState.feedbackMessage?.let { msg ->
-            onShowSnackbar(msg)
-            viewModel.clearFeedback()
-        }
-    }
-
-    // SAF Export JSON
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> uri?.let(viewModel::exportRules) }
 
-    // SAF Import JSON
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(viewModel::importRules) }
 
-    // Ringtone Picker
     val ringtoneLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -163,7 +172,6 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Botão "Testar Alarme" obrigatório
                 Button(
                     onClick = viewModel::triggerTestAlarm,
                     colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.PurpleAccent),
@@ -177,7 +185,6 @@ fun SettingsScreen(
                     Text("Testar Alarme (Simulação Completa)", fontWeight = FontWeight.Bold)
                 }
 
-                // Regras pausadas temporariamente (se houver)
                 if (uiState.activePausedRules.isNotEmpty()) {
                     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")) }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -214,12 +221,12 @@ fun SettingsScreen(
             }
         }
 
-        // ===== 2. APPS MONITORADOS, WHITELIST/BLACKLIST & DEDUPLICAÇÃO =====
+        // ===== 2. APPS MONITORADOS, WHITELIST ESTRITA & DEDUPLICAÇÃO =====
         item {
-            SettingsCard(title = "Apps Monitorados, Whitelist & Deduplicação") {
+            SettingsCard(title = "Apps Monitorados, Whitelist Estrita & Deduplicação") {
                 SettingSwitchRow(
-                    title = "Monitorar qualquer aplicativo",
-                    subtitle = "Ignora a seleção abaixo e analisa notificações de todos os apps",
+                    title = "Monitorar outros apps além dos marcados",
+                    subtitle = "Recomendado manter DESATIVADO (apps de e-mail, lojas e promoções são sempre bloqueados)",
                     checked = settings.monitorAllApps,
                     onCheckedChange = { all ->
                         viewModel.updateSettings { it.copy(monitorAllApps = all) }
@@ -258,12 +265,12 @@ fun SettingsScreen(
                     FilterChip(
                         selected = settings.sourceFilterMode == SourceFilterMode.WHITELIST,
                         onClick = { viewModel.updateSettings { it.copy(sourceFilterMode = SourceFilterMode.WHITELIST) } },
-                        label = { Text("Whitelist (Só permitidos)") }
+                        label = { Text("Whitelist Estrita") }
                     )
                     FilterChip(
                         selected = settings.sourceFilterMode == SourceFilterMode.BLACKLIST,
                         onClick = { viewModel.updateSettings { it.copy(sourceFilterMode = SourceFilterMode.BLACKLIST) } },
-                        label = { Text("Blacklist (Exceto bloqueados)") }
+                        label = { Text("Blacklist") }
                     )
                 }
 
@@ -271,7 +278,7 @@ fun SettingsScreen(
 
                 if (settings.sourceFilterMode == SourceFilterMode.WHITELIST) {
                     EditableChipListSection(
-                        title = "Grupos/Contatos Permitidos (Whitelist)",
+                        title = "Grupos/Contatos Permitidos (Correspondência Estrita)",
                         placeholder = "Ex: UPA HORIZONTE - FIXOS",
                         items = settings.whitelistedGroups,
                         onAdd = { item ->
@@ -284,7 +291,7 @@ fun SettingsScreen(
                 } else {
                     EditableChipListSection(
                         title = "Grupos/Contatos Bloqueados (Blacklist)",
-                        placeholder = "Ex: Família, Futebol",
+                        placeholder = "Ex: Família, Futebol, MedCof",
                         items = settings.blacklistedGroups,
                         onAdd = { item ->
                             viewModel.updateSettings { it.copy(blacklistedGroups = (it.blacklistedGroups + item).distinct()) }
@@ -302,11 +309,6 @@ fun SettingsScreen(
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp
-                )
-                Text(
-                    text = "Ignora mensagens idênticas do mesmo grupo dentro deste intervalo.",
-                    color = PlantaoColors.TextSecondary,
-                    fontSize = 12.sp
                 )
                 Row(
                     modifier = Modifier
@@ -422,9 +424,9 @@ fun SettingsScreen(
             }
         }
 
-        // ===== 4. MOTOR DE FILTRAGEM INTELIGENTE (3 MODOS + IA + FALLBACK) =====
+        // ===== 4. CONFIGURAÇÕES DE IA (NUVEM + LOCAL ON-DEVICE + TESTE DE CONEXÃO) =====
         item {
-            SettingsCard(title = "Motor de Classificação Inteligente") {
+            SettingsCard(title = "Motor de IA (Nuvem & Local On-Device)") {
                 Text("Modo de Operação:", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(modifier = Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -445,93 +447,96 @@ fun SettingsScreen(
                     )
                 }
 
-                if (settings.filterMode != FilterMode.LOCAL_ONLY) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("Provedor de IA:", color = PlantaoColors.TextSecondary, fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = settings.aiProvider == AiProvider.GEMINI,
-                            onClick = {
-                                viewModel.updateSettings {
-                                    it.copy(aiProvider = AiProvider.GEMINI, aiModel = "gemini-2.5-flash")
-                                }
-                            },
-                            label = { Text("Google Gemini") }
-                        )
-                        FilterChip(
-                            selected = settings.aiProvider == AiProvider.OPENAI,
-                            onClick = {
-                                viewModel.updateSettings {
-                                    it.copy(aiProvider = AiProvider.OPENAI, aiModel = "gpt-4o-mini")
-                                }
-                            },
-                            label = { Text("OpenAI") }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    var modelDraft by remember(settings.aiModel) { mutableStateOf(settings.aiModel) }
-                    OutlinedTextField(
-                        value = modelDraft,
-                        onValueChange = {
-                            modelDraft = it
-                            viewModel.updateSettings { s -> s.copy(aiModel = it) }
-                        },
-                        label = { Text("Modelo (ex: gemini-2.5-flash ou gpt-4o-mini)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                // Aviso de Política Anti-Alarme Falso (Fallback invertido)
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF102218),
+                    border = BorderStroke(1.dp, PlantaoColors.GreenBorder.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Proteção Anti-Alarme Falso ativa: em caso de timeout, erro HTTP, JSON inválido ou falha do modelo local, a mensagem é descartada silenciosamente e registrada no Diagnóstico.",
+                        color = Color(0xFFBBF7D0),
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(10.dp)
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("API Key (Android Keystore)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text(
-                                text = if (uiState.hasApiKeyConfigured) "Configurada e criptografada localmente"
-                                else "Nenhuma chave configurada",
-                                color = if (uiState.hasApiKeyConfigured) PlantaoColors.GreenBorder else PlantaoColors.YellowBorder,
-                                fontSize = 12.sp
+                if (settings.filterMode != FilterMode.LOCAL_ONLY) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Provedor de IA:", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AiProvider.entries.forEach { provider ->
+                            FilterChip(
+                                selected = settings.aiProvider == provider,
+                                onClick = { viewModel.selectAiProvider(provider) },
+                                label = { Text(provider.displayName, fontSize = 12.sp) }
                             )
                         }
-                        OutlinedButton(onClick = { showApiKeyDialog = true }) {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (uiState.hasApiKeyConfigured) "Alterar" else "Definir")
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (settings.aiProvider != AiProvider.LOCAL_ON_DEVICE) {
+                        CloudAiConfigurationSection(
+                            settings = settings,
+                            hasApiKey = uiState.hasApiKeyConfigured,
+                            aiState = aiState,
+                            onOpenApiKeyDialog = { showApiKeyDialog = true },
+                            onBaseUrlChange = { url -> viewModel.updateSettings { it.copy(customAiBaseUrl = url) } },
+                            onSelectModel = { model -> viewModel.updateSettings { it.copy(aiModel = model) } },
+                            onRefreshModels = { viewModel.refreshCloudModels(silentOnError = false) },
+                            onTimeoutChange = { sec -> viewModel.updateSettings { it.copy(aiTimeoutSeconds = sec) } }
+                        )
+                    } else {
+                        LocalOnDeviceModelSection(
+                            settings = settings,
+                            aiState = aiState,
+                            onCatalogUrlChange = { url -> viewModel.updateSettings { it.copy(localCatalogUrl = url) } },
+                            onRefreshCatalog = viewModel::refreshLocalCatalog,
+                            onDownloadOrResume = viewModel::downloadOrResumeLocalModel,
+                            onPause = viewModel::pauseLocalModelDownload,
+                            onDelete = viewModel::deleteLocalModel,
+                            onSelectModel = viewModel::selectLocalModel,
+                            onUnloadRam = viewModel::unloadLocalModelFromRam
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Botão "Testar Conexão da IA" (Nuvem ou Local)
+                    Button(
+                        onClick = viewModel::testAiConnection,
+                        enabled = !aiState.isTestingConnection,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        if (aiState.isTestingConnection) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Testando IA...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Rounded.WifiFind, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Testar Conexão da IA", fontWeight = FontWeight.Bold)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Timeout da IA: ${settings.aiTimeoutSeconds} segundos",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Slider(
-                        value = settings.aiTimeoutSeconds.toFloat(),
-                        onValueChange = { v ->
-                            viewModel.updateSettings { it.copy(aiTimeoutSeconds = v.toInt()) }
-                        },
-                        valueRange = 1f..10f,
-                        steps = 8
-                    )
-
-                    Text("Fallback de Segurança (Sem internet / Timeout / Erro):", color = PlantaoColors.TextSecondary, fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = settings.aiFallbackPolicy == AiFallbackPolicy.TREAT_AS_VALID,
-                            onClick = { viewModel.updateSettings { it.copy(aiFallbackPolicy = AiFallbackPolicy.TREAT_AS_VALID) } },
-                            label = { Text("Aprovar ambígua (Padrão)") }
-                        )
-                        FilterChip(
-                            selected = settings.aiFallbackPolicy == AiFallbackPolicy.DISCARD,
-                            onClick = { viewModel.updateSettings { it.copy(aiFallbackPolicy = AiFallbackPolicy.DISCARD) } },
-                            label = { Text("Descartar") }
+                    aiState.connectionTestResult?.let { testResult ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AiConnectionTestResultCard(
+                            result = testResult,
+                            onDismiss = viewModel::dismissConnectionTestResult
                         )
                     }
                 }
@@ -777,7 +782,6 @@ fun SettingsScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = PlantaoColors.BorderSubtle)
 
-                // Opt-in Auto PIN com aviso de segurança explícito
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF211414)),
                     border = BorderStroke(1.dp, PlantaoColors.RedBorder.copy(alpha = 0.55f)),
@@ -797,7 +801,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Desativado por padrão. O PIN é criptografado localmente via Android Keystore e nunca é exportado. " +
-                                "Alguns fabricantes bloqueiam acessibilidade na tela de bloqueio — nesse caso ocorre fallback silencioso para desbloqueio manual.",
+                                "Caso o fabricante bloqueie acessibilidade na tela de bloqueio, ocorre fallback silencioso para desbloqueio manual.",
                             color = PlantaoColors.TextSecondary,
                             fontSize = 12.sp,
                             lineHeight = 16.sp
@@ -877,7 +881,7 @@ fun SettingsScreen(
 
     if (showApiKeyDialog) {
         SecretInputDialog(
-            title = "Configurar API Key (${settings.aiProvider.name})",
+            title = "Configurar API Key (${settings.aiProvider.displayName})",
             label = "Cole sua API Key",
             isNumeric = false,
             hasExisting = uiState.hasApiKeyConfigured,
@@ -923,6 +927,454 @@ fun SettingsScreen(
                 viewModel.updateSettings { it.copy(perGroupReplyMessages = it.perGroupReplyMessages - group) }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CloudAiConfigurationSection(
+    settings: AppSettings,
+    hasApiKey: Boolean,
+    aiState: AiManagementState,
+    onOpenApiKeyDialog: () -> Unit,
+    onBaseUrlChange: (String) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
+    onTimeoutChange: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // API Key criptografada
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("API Key (Android Keystore)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text(
+                    text = if (hasApiKey) "Configurada e criptografada localmente"
+                    else "Nenhuma chave configurada",
+                    color = if (hasApiKey) PlantaoColors.GreenBorder else PlantaoColors.YellowBorder,
+                    fontSize = 12.sp
+                )
+            }
+            OutlinedButton(onClick = onOpenApiKeyDialog) {
+                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (hasApiKey) "Alterar" else "Definir")
+            }
+        }
+
+        // Base URL para provedores OpenAI-compatíveis (Groq / OpenRouter / Custom)
+        if (settings.aiProvider == AiProvider.OPENAI_COMPATIBLE) {
+            var baseUrlDraft by remember(settings.customAiBaseUrl) { mutableStateOf(settings.customAiBaseUrl) }
+            OutlinedTextField(
+                value = baseUrlDraft,
+                onValueChange = {
+                    baseUrlDraft = it
+                    onBaseUrlChange(it)
+                },
+                label = { Text("Base URL da API (compatível OpenAI)") },
+                placeholder = { Text("https://api.groq.com/openai/v1") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = settings.customAiBaseUrl.contains("groq", ignoreCase = true),
+                    onClick = { onBaseUrlChange("https://api.groq.com/openai/v1") },
+                    label = { Text("Preset Groq", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = settings.customAiBaseUrl.contains("openrouter", ignoreCase = true),
+                    onClick = { onBaseUrlChange("https://openrouter.ai/api/v1") },
+                    label = { Text("Preset OpenRouter", fontSize = 11.sp) }
+                )
+            }
+        }
+
+        // Dropdown Dinâmico de Modelos + Botão "Atualizar modelos"
+        var dropdownExpanded by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ExposedDropdownMenuBox(
+                expanded = dropdownExpanded,
+                onExpandedChange = { dropdownExpanded = it },
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedTextField(
+                    value = settings.aiModel.ifBlank { settings.aiProvider.defaultModel },
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Modelos disponíveis (${aiState.availableCloudModels.size})") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth()
+                )
+                ExposedDropdownMenu(
+                    expanded = dropdownExpanded,
+                    onDismissRequest = { dropdownExpanded = false }
+                ) {
+                    aiState.availableCloudModels.forEach { modelId ->
+                        DropdownMenuItem(
+                            text = { Text(modelId, fontSize = 13.sp) },
+                            onClick = {
+                                onSelectModel(modelId)
+                                dropdownExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onRefreshModels,
+                enabled = !aiState.isFetchingCloudModels,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+            ) {
+                if (aiState.isFetchingCloudModels) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                } else {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar modelos", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Campo manual de ID/versão do modelo logo abaixo
+        var manualModelDraft by remember(settings.aiModel) { mutableStateOf(settings.aiModel) }
+        OutlinedTextField(
+            value = manualModelDraft,
+            onValueChange = {
+                manualModelDraft = it
+                onSelectModel(it)
+            },
+            label = { Text("ID/Versão manual do modelo (opcional)") },
+            placeholder = { Text("Ex: ${settings.aiProvider.defaultModel}") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text(
+            text = "Timeout máximo da IA: ${settings.aiTimeoutSeconds}s (temperature=0, max_tokens=40)",
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Slider(
+            value = settings.aiTimeoutSeconds.toFloat(),
+            onValueChange = { v -> onTimeoutChange(v.toInt()) },
+            valueRange = 1f..10f,
+            steps = 8
+        )
+    }
+}
+
+@Composable
+private fun LocalOnDeviceModelSection(
+    settings: AppSettings,
+    aiState: AiManagementState,
+    onCatalogUrlChange: (String) -> Unit,
+    onRefreshCatalog: () -> Unit,
+    onDownloadOrResume: (LocalModelItemDto) -> Unit,
+    onPause: (String) -> Unit,
+    onDelete: (LocalModelItemDto) -> Unit,
+    onSelectModel: (LocalModelItemDto) -> Unit,
+    onUnloadRam: () -> Unit
+) {
+    val resources = aiState.deviceResources
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Resumo de RAM e Armazenamento do dispositivo
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = PlantaoColors.SurfaceElevated,
+            border = BorderStroke(1.dp, PlantaoColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = PlantaoColors.LightBlueBorder, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Recursos do Dispositivo (LiteRT / MediaPipe)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+                Text(
+                    text = "RAM livre: ${resources.availableRamMb} MB / ${resources.totalRamMb} MB • Disco livre: ${resources.freeStorageMb} MB",
+                    color = PlantaoColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Fila sequencial (Mutex) + Lazy Load + auto-descarregamento após 4 min ocioso.",
+                    color = PlantaoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+
+                aiState.loadedLocalModelInRam?.let { loadedName ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Em RAM agora: $loadedName",
+                            color = PlantaoColors.GreenBorder,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onUnloadRam) {
+                            Text("Descarregar RAM", color = PlantaoColors.YellowBorder, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // URL configurável do manifesto remoto + botão "Atualizar catálogo local"
+        var catalogUrlDraft by remember(settings.localCatalogUrl) { mutableStateOf(settings.localCatalogUrl) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = catalogUrlDraft,
+                onValueChange = {
+                    catalogUrlDraft = it
+                    onCatalogUrlChange(it)
+                },
+                label = { Text("URL do Catálogo JSON Local") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onRefreshCatalog,
+                enabled = !aiState.isRefreshingLocalCatalog,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+            ) {
+                if (aiState.isRefreshingLocalCatalog) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                } else {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar catálogo local", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Cards do catálogo de modelos locais com Download Atômico (.tmp)
+        aiState.localCatalog.forEach { model ->
+            val dlState = aiState.localDownloadStates[model.id] ?: LocalModelDownloadState(model.id)
+            val isSelected = settings.selectedLocalModelId == model.id
+
+            LocalModelCatalogItemCard(
+                model = model,
+                downloadState = dlState,
+                isSelected = isSelected,
+                onDownloadOrResume = { onDownloadOrResume(model) },
+                onPause = { onPause(model.id) },
+                onDelete = { onDelete(model) },
+                onSelect = { onSelectModel(model) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalModelCatalogItemCard(
+    model: LocalModelItemDto,
+    downloadState: LocalModelDownloadState,
+    isSelected: Boolean,
+    onDownloadOrResume: () -> Unit,
+    onPause: () -> Unit,
+    onDelete: () -> Unit,
+    onSelect: () -> Unit
+) {
+    val borderColor = when {
+        isSelected && downloadState.status == ModelDownloadStatus.DOWNLOADED -> PlantaoColors.GreenBorder
+        downloadState.status == ModelDownloadStatus.ERROR -> PlantaoColors.RedBorder
+        else -> PlantaoColors.BorderSubtle
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = PlantaoColors.SurfaceElevated),
+        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = model.name,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isSelected && downloadState.status == ModelDownloadStatus.DOWNLOADED) {
+                    Text(
+                        text = "ATIVO",
+                        color = PlantaoColors.GreenBorder,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Text(
+                text = "Tamanho: ~${model.sizeMb} MB • RAM estimada: ~${model.estimatedRamMb} MB",
+                color = PlantaoColors.LightBlueBorder,
+                fontSize = 12.sp
+            )
+
+            if (model.description.isNotBlank()) {
+                Text(text = model.description, color = PlantaoColors.TextSecondary, fontSize = 12.sp)
+            }
+
+            if (downloadState.status == ModelDownloadStatus.DOWNLOADING || downloadState.status == ModelDownloadStatus.PAUSED) {
+                val downloadedMb = downloadState.downloadedBytes / (1024 * 1024)
+                val totalMb = maxOf(downloadState.totalBytes / (1024 * 1024), model.sizeMb.toLong())
+                LinearProgressIndicator(
+                    progress = { downloadState.progressFraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = if (downloadState.status == ModelDownloadStatus.PAUSED) PlantaoColors.YellowBorder else PlantaoColors.PurpleAccent,
+                    trackColor = PlantaoColors.SurfaceCard
+                )
+                Text(
+                    text = if (downloadState.status == ModelDownloadStatus.PAUSED) {
+                        "Pausado (.tmp salvo): $downloadedMb MB / $totalMb MB"
+                    } else {
+                        "Baixando (.tmp atômico): $downloadedMb MB / $totalMb MB (${(downloadState.progressFraction * 100).toInt()}%)"
+                    },
+                    color = PlantaoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            downloadState.errorMessage?.let { err ->
+                Text(text = err, color = PlantaoColors.RedBorder, fontSize = 11.sp)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (downloadState.status) {
+                    ModelDownloadStatus.NOT_DOWNLOADED, ModelDownloadStatus.ERROR -> {
+                        OutlinedButton(onClick = onDownloadOrResume, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Baixar", fontSize = 12.sp)
+                        }
+                    }
+                    ModelDownloadStatus.DOWNLOADING -> {
+                        OutlinedButton(onClick = onPause, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Pausar", fontSize = 12.sp)
+                        }
+                    }
+                    ModelDownloadStatus.PAUSED -> {
+                        OutlinedButton(onClick = onDownloadOrResume, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retomar", fontSize = 12.sp)
+                        }
+                    }
+                    ModelDownloadStatus.DOWNLOADED -> {
+                        Button(
+                            onClick = onSelect,
+                            enabled = !isSelected,
+                            colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.PurpleAccent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (isSelected) "Selecionado" else "Usar Modelo", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (downloadState.status != ModelDownloadStatus.NOT_DOWNLOADED) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Excluir modelo",
+                            tint = PlantaoColors.RedBorder
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiConnectionTestResultCard(
+    result: AiConnectionTestResult,
+    onDismiss: () -> Unit
+) {
+    val accent = if (result.success) PlantaoColors.GreenBorder else PlantaoColors.RedBorder
+    val bg = if (result.success) Color(0xFF0E2116) else Color(0xFF241114)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = bg),
+        border = BorderStroke(1.dp, accent),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (result.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (result.success) "Teste de IA: Sucesso (${result.latencyMs} ms)"
+                        else "Teste de IA: Falha (${result.latencyMs} ms)",
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Fechar", tint = PlantaoColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Text(
+                text = "Provedor: ${result.providerName} • Modelo: ${result.modelName}",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = result.diagnosticMessage,
+                color = PlantaoColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+            result.rawResponseSnippet?.takeIf { it.isNotBlank() }?.let { raw ->
+                Text(
+                    text = "JSON recebido: $raw",
+                    color = PlantaoColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
     }
 }
 

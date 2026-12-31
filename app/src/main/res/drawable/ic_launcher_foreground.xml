@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Todos os elementos respeitam estritamente a Safe Zone de 66dp (coordenadas 21..87) -->
+
+    <!-- Halo circular sutil roxo -->
+    <path
+        android:fillColor="#268B5CF6"
+        android:pathData="M54,25 A29,29 0 1,1 53.99,25 Z" />
+
+    <!-- Anel fino de alerta -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,27 A27,27 0 1,1 53.99,27 Z"
+        android:strokeColor="#55A855F7"
+        android:strokeWidth="1.5" />
+
+    <!-- Corpo principal do Sino de Alerta em Roxo Vibrante -->
+    <path android:pathData="M54,30 C52.1,30 50.6,31.5 50.6,33.4 L50.6,34.7 C43.4,36.4 38.4,42.8 38.4,50.5 L38.4,61.8 L34.2,66.0 C33.5,66.7 34.0,68.0 35.0,68.0 L73.0,68.0 C74.0,68.0 74.5,66.7 73.8,66.0 L69.6,61.8 L69.6,50.5 C69.6,42.8 64.6,36.4 57.4,34.7 L57.4,33.4 C57.4,31.5 55.9,30 54,30 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="72"
+                android:startX="54"
+                android:startY="30"
+                android:type="linear">
+                <item android:color="#FFA855F7" android:offset="0.0" />
+                <item android:color="#FF8B5CF6" android:offset="0.55" />
+                <item android:color="#FF6D28D9" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Badalo inferior do sino -->
+    <path
+        android:fillColor="#FFC4B5FD"
+        android:pathData="M49.2,70.2 C49.6,73.1 51.6,75.2 54.0,75.2 C56.4,75.2 58.4,73.1 58.8,70.2 Z" />
+
+    <!-- Cruz médica minimalista integrada ao centro do sino -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M51.8,44.5 L56.2,44.5 C56.6,44.5 57.0,44.9 57.0,45.3 L57.0,49.8 L61.5,49.8 C61.9,49.8 62.3,50.2 62.3,50.6 L62.3,55.0 C62.3,55.4 61.9,55.8 61.5,55.8 L57.0,55.8 L57.0,60.3 C57.0,60.7 56.6,61.1 56.2,61.1 L51.8,61.1 C51.4,61.1 51.0,60.7 51.0,60.3 L51.0,55.8 L46.5,55.8 C46.1,55.8 45.7,55.4 45.7,55.0 L45.7,50.6 C45.7,50.2 46.1,49.8 46.5,49.8 L51.0,49.8 L51.0,45.3 C51.0,44.9 51.4,44.5 51.8,44.5 Z" />
+
+    <!-- Traço discreto de pulso ECG na base do sino -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41.5,64.8 L48.0,64.8 L50.2,62.0 L52.6,66.6 L55.4,61.8 L57.6,64.8 L66.5,64.8"
+        android:strokeColor="#E6FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+</vector>
