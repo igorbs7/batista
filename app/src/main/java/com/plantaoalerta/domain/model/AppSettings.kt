@@ -114,6 +114,7 @@ data class AppSettings(
     // Alarme, áudio e vibração
     val ringtoneUri: String = "",
     val bypassSilentMode: Boolean = true,
+    val forceSpeakerOutput: Boolean = false,
     val forceMinVolumeEnabled: Boolean = true,
     val minVolumePercent: Int = 80,
     val vibrationEnabled: Boolean = true,
@@ -123,11 +124,12 @@ data class AppSettings(
     val snoozeMinutes: Int = 5,
     val shakeToCancelEnabled: Boolean = true,
 
-    // Resposta rápida e desbloqueio
+    // Resposta rápida, desbloqueio e Modo Turbo (Shizuku)
     val defaultReplyMessage: String = "Eu",
     val perGroupReplyMessages: Map<String, String> = emptyMap(),
     val autoPrefillEnabled: Boolean = true,
     val autoPinUnlockEnabled: Boolean = false,
+    val shizukuTurboEnabled: Boolean = true,
 
     // Onboarding
     val onboardingCompleted: Boolean = false

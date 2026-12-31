@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -95,6 +97,7 @@ import com.plantaoalerta.domain.model.FilterMode
 import com.plantaoalerta.domain.model.QuietWindow
 import com.plantaoalerta.domain.model.SourceFilterMode
 import com.plantaoalerta.domain.model.VibrationPattern
+import com.plantaoalerta.shizuku.ShizukuStatus
 import com.plantaoalerta.ui.theme.PlantaoColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -111,6 +114,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val aiState by viewModel.aiState.collectAsState()
+    val shizukuState by viewModel.shizukuUiState.collectAsState()
     val settings = uiState.settings
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -662,6 +666,13 @@ fun SettingsScreen(
                 )
 
                 SettingSwitchRow(
+                    title = "Tocar sempre no alto-falante (ignorar Bluetooth)",
+                    subtitle = "Roteia o alarme para o alto-falante interno mesmo com fone/carro Bluetooth conectado e restaura ao encerrar",
+                    checked = settings.forceSpeakerOutput,
+                    onCheckedChange = { v -> viewModel.updateSettings { it.copy(forceSpeakerOutput = v) } }
+                )
+
+                SettingSwitchRow(
                     title = "Forçar volume mínimo durante o alarme",
                     subtitle = "Salva e restaura automaticamente o volume original ao encerrar",
                     checked = settings.forceMinVolumeEnabled,
@@ -834,6 +845,19 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // ===== 7.5 MODO TURBO (SHIZUKU — OPCIONAL COM FALLBACK AUTOMÁTICO) =====
+        item {
+            ShizukuTurboCard(
+                settings = settings,
+                shizukuState = shizukuState,
+                onToggleTurbo = { enabled -> viewModel.updateSettings { it.copy(shizukuTurboEnabled = enabled) } },
+                onRefreshStatus = viewModel::refreshShizukuStatus,
+                onRequestPermission = viewModel::requestShizukuPermission,
+                onApplyPermissions = { includeAcc -> viewModel.applyPermissionsViaShizuku(includeAcc) },
+                onShieldBattery = viewModel::shieldBatteryViaShizuku
+            )
         }
 
         // ===== 8. BACKUP JSON, DIAGNÓSTICO & PERMISSÕES =====
@@ -1373,6 +1397,169 @@ private fun AiConnectionTestResultCard(
                     color = PlantaoColors.TextMuted,
                     fontSize = 11.sp
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShizukuTurboCard(
+    settings: AppSettings,
+    shizukuState: ShizukuUiState,
+    onToggleTurbo: (Boolean) -> Unit,
+    onRefreshStatus: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onApplyPermissions: (Boolean) -> Unit,
+    onShieldBattery: () -> Unit
+) {
+    var includeAccessibilityInOneClick by remember { mutableStateOf(true) }
+    val snap = shizukuState.snapshot
+    val statusColor = when (snap.status) {
+        ShizukuStatus.ACTIVE_AND_AUTHORIZED -> PlantaoColors.GreenBorder
+        ShizukuStatus.NEEDS_PERMISSION -> PlantaoColors.YellowBorder
+        ShizukuStatus.DISCONNECTED -> Color(0xFFF97316)
+        ShizukuStatus.NOT_INSTALLED -> PlantaoColors.TextMuted
+    }
+
+    SettingsCard(title = "Modo Turbo (Shizuku — Opcional)") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column {
+                    Text(
+                        text = snap.status.label,
+                        color = statusColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    if (snap.apiVersion > 0) {
+                        Text(
+                            text = "Shizuku API v${snap.apiVersion}",
+                            color = PlantaoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onRefreshStatus) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar status Shizuku", tint = PlantaoColors.TextSecondary)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Aviso obrigatório sobre Depuração sem fio pós-reboot e fallback automático
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = PlantaoColors.SurfaceElevated,
+            border = BorderStroke(1.dp, PlantaoColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Aviso: no modo sem root, o Shizuku precisa ser reativado pela Depuração sem fio após reiniciar o aparelho. " +
+                    "Caso esteja desligado ou não instalado, o PlantãoAlerta continua operando normalmente no modo padrão (fallback automático).",
+                color = PlantaoColors.TextSecondary,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(10.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        SettingSwitchRow(
+            title = "Usar aceleração Shizuku quando disponível",
+            subtitle = "Prioriza desbloqueio por PIN, contorno BAL (Android 14+) e colagem rápida com suporte a acentos/emojis",
+            checked = settings.shizukuTurboEnabled,
+            onCheckedChange = onToggleTurbo
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (snap.status == ShizukuStatus.NEEDS_PERMISSION) {
+            Button(
+                onClick = onRequestPermission,
+                colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.YellowBorder),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Solicitar Permissão do Shizuku", color = Color.Black, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (snap.isReady) {
+            SettingSwitchRow(
+                title = "Incluir Acessibilidade no 1 clique",
+                subtitle = "Preserva todos os demais serviços de acessibilidade já ativos no Android",
+                checked = includeAccessibilityInOneClick,
+                onCheckedChange = { includeAccessibilityInOneClick = it }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(
+                onClick = { onApplyPermissions(includeAccessibilityInOneClick) },
+                enabled = !shizukuState.isBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.PurpleAccent),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (shizukuState.isBusy) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Executando via Shizuku...")
+                } else {
+                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Aplicar Permissões (1 clique)", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = onShieldBattery,
+                enabled = !shizukuState.isBusy,
+                border = BorderStroke(1.dp, PlantaoColors.GreenBorder),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = PlantaoColors.GreenBorder, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    "Blindar Bateria — App + WhatsApp (Anti-Kill)",
+                    color = Color(0xFFBBF7D0),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        shizukuState.lastResult?.let { res ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (res.success) Color(0xFF0E2116) else Color(0xFF241114),
+                border = BorderStroke(1.dp, if (res.success) PlantaoColors.GreenBorder else PlantaoColors.RedBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(res.summary, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    res.details.forEach { line ->
+                        Text("• $line", color = PlantaoColors.TextSecondary, fontSize = 11.sp)
+                    }
+                }
             }
         }
     }

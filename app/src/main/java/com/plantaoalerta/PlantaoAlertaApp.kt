@@ -6,20 +6,26 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.media.AudioAttributes
 import androidx.core.content.getSystemService
+import com.plantaoalerta.shizuku.ShizukuManager
 import dagger.hilt.android.HiltAndroidApp
+import javax.inject.Inject
 
 @HiltAndroidApp
 class PlantaoAlertaApp : Application() {
 
+    @Inject
+    lateinit var shizukuManager: ShizukuManager
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
+        // Inicializa listeners do Shizuku com segurança (no-op silencioso se não instalado)
+        shizukuManager.initialize()
     }
 
     private fun createNotificationChannels() {
         val manager = getSystemService<NotificationManager>() ?: return
 
-        // Canal de altíssima prioridade para FullScreenIntent (áudio controlado pelo MediaPlayer USAGE_ALARM)
         val alarmChannel = NotificationChannel(
             CHANNEL_SHIFT_ALARM,
             "Alertas de Plantão (Tela Cheia)",
@@ -29,7 +35,7 @@ class PlantaoAlertaApp : Application() {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             setBypassDnd(true)
             enableLights(true)
-            enableVibration(false) // Vibração gerenciada pelo AlarmForegroundService com intensidade configurável
+            enableVibration(false)
             setSound(
                 null,
                 AudioAttributes.Builder()

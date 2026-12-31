@@ -78,11 +78,12 @@ fun MainScreen(
         mutableStateOf(PermissionChecker.isNotificationListenerEnabled(context))
     }
 
-    // Reavalia permissão de NotificationListener ao abrir/retornar ao app
+    // Reavalia permissão de NotificationListener e status do Shizuku ao abrir/retornar ao app
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isNotificationPermissionGranted = PermissionChecker.isNotificationListenerEnabled(context)
+                settingsViewModel.refreshShizukuStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -119,7 +120,8 @@ fun MainScreen(
                     showFinishButton = true,
                     onFinishOnboarding = {
                         settingsViewModel.updateSettings { it.copy(onboardingCompleted = true) }
-                    }
+                    },
+                    settingsViewModel = settingsViewModel
                 )
             }
         }
@@ -245,8 +247,14 @@ fun MainScreen(
 
             Box(modifier = Modifier.weight(1f)) {
                 when (selectedRoute) {
-                    0 -> HistoryScreen(initialTab = 0)
-                    1 -> HistoryScreen(initialTab = 1)
+                    0 -> HistoryScreen(
+                        initialTab = 0,
+                        onShowSnackbar = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                    )
+                    1 -> HistoryScreen(
+                        initialTab = 1,
+                        onShowSnackbar = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                    )
                     2 -> SettingsScreen(
                         onOpenPermissions = { selectedRoute = 3 },
                         onOpenDiagnostics = {
@@ -258,7 +266,10 @@ fun MainScreen(
                         },
                         viewModel = settingsViewModel
                     )
-                    3 -> OnboardingScreen(showFinishButton = false)
+                    3 -> OnboardingScreen(
+                        showFinishButton = false,
+                        settingsViewModel = settingsViewModel
+                    )
                 }
             }
         }

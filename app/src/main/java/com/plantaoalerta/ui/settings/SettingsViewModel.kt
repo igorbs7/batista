@@ -23,6 +23,9 @@ import com.plantaoalerta.service.AlarmForegroundService
 import com.plantaoalerta.service.ExactAlarmScheduler
 import com.plantaoalerta.service.NotificationListenerStateMonitor
 import com.plantaoalerta.service.PlantaoTileService
+import com.plantaoalerta.shizuku.ShizukuCommandBatchResult
+import com.plantaoalerta.shizuku.ShizukuManager
+import com.plantaoalerta.shizuku.ShizukuStatusSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +50,12 @@ data class AiManagementState(
     val connectionTestResult: AiConnectionTestResult? = null
 )
 
+data class ShizukuUiState(
+    val snapshot: ShizukuStatusSnapshot = ShizukuStatusSnapshot(),
+    val isBusy: Boolean = false,
+    val lastResult: ShizukuCommandBatchResult? = null
+)
+
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val activePausedRules: List<PausedRuleEntity> = emptyList(),
@@ -68,7 +77,8 @@ class SettingsViewModel @Inject constructor(
     private val localLlmEngine: LocalLlmEngine,
     private val deviceResourceChecker: DeviceResourceChecker,
     private val aiClassifierClient: AiClassifierClient,
-    private val listenerStateMonitor: NotificationListenerStateMonitor
+    private val listenerStateMonitor: NotificationListenerStateMonitor,
+    private val shizukuManager: ShizukuManager
 ) : ViewModel() {
 
     private val secretRefreshTick = MutableStateFlow(0)
@@ -80,6 +90,20 @@ class SettingsViewModel @Inject constructor(
     private val _isTestingConnection = MutableStateFlow(false)
     private val _connectionTestResult = MutableStateFlow<AiConnectionTestResult?>(null)
     private val _deviceResources = MutableStateFlow(deviceResourceChecker.inspect())
+    private val _isShizukuBusy = MutableStateFlow(false)
+    private val _shizukuLastResult = MutableStateFlow<ShizukuCommandBatchResult?>(null)
+
+    val shizukuUiState: StateFlow<ShizukuUiState> = combine(
+        shizukuManager.status,
+        _isShizukuBusy,
+        _shizukuLastResult
+    ) { snap, busy, result ->
+        ShizukuUiState(snapshot = snap, isBusy = busy, lastResult = result)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = ShizukuUiState(snapshot = shizukuManager.status.value)
+    )
 
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.settingsFlow,
@@ -297,6 +321,47 @@ class SettingsViewModel @Inject constructor(
             "Reconexão solicitada ao Android. Se continuar desconectado, toque em Configurações."
         } else {
             "Não foi possível reconectar automaticamente. Abra as Configurações de Notificação."
+        }
+    }
+
+    fun refreshShizukuStatus() {
+        shizukuManager.refreshStatus()
+    }
+
+    fun requestShizukuPermission() {
+        val requested = shizukuManager.requestPermission()
+        if (!requested) {
+            _feedbackMessage.value = "Abra o app Shizuku e certifique-se de que o serviço está em execução."
+        }
+    }
+
+    fun applyPermissionsViaShizuku(
+        includeAccessibility: Boolean,
+        onCompleted: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _isShizukuBusy.value = true
+            try {
+                val res = shizukuManager.applyAllPermissionsOneClick(includeAccessibility)
+                _shizukuLastResult.value = res
+                _feedbackMessage.value = res.summary
+                onCompleted?.invoke()
+            } finally {
+                _isShizukuBusy.value = false
+            }
+        }
+    }
+
+    fun shieldBatteryViaShizuku() {
+        viewModelScope.launch {
+            _isShizukuBusy.value = true
+            try {
+                val res = shizukuManager.shieldBatteryAndBackground()
+                _shizukuLastResult.value = res
+                _feedbackMessage.value = res.summary
+            } finally {
+                _isShizukuBusy.value = false
+            }
         }
     }
 

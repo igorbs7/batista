@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -28,6 +29,7 @@ import com.plantaoalerta.domain.model.AppSettings
 import com.plantaoalerta.domain.model.ApprovalMethod
 import com.plantaoalerta.domain.model.PauseDurationOption
 import com.plantaoalerta.domain.model.ShiftAlertPayload
+import com.plantaoalerta.shizuku.ShizukuManager
 import com.plantaoalerta.ui.alert.AlarmAlertActivity
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +66,9 @@ class AlarmForegroundService : Service() {
     lateinit var pendingIntentRegistry: PendingIntentRegistry
 
     @Inject
+    lateinit var shizukuManager: ShizukuManager
+
+    @Inject
     lateinit var json: Json
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -73,6 +78,9 @@ class AlarmForegroundService : Service() {
     private var autoSilenceJob: Job? = null
 
     private var savedOriginalAlarmVolume: Int? = null
+    private var savedSpeakerphoneOn: Boolean? = null
+    private var savedAudioMode: Int? = null
+    private var appliedCommunicationSpeaker: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -148,7 +156,7 @@ class AlarmForegroundService : Service() {
 
             if (becameCurrent) {
                 startAlarmEffects(settings)
-                launchFullScreenAlertActivity(activeAlert)
+                launchFullScreenAlertActivity(activeAlert, settings)
             }
         }
     }
@@ -170,7 +178,7 @@ class AlarmForegroundService : Service() {
                 val settings = repository.getSettings()
                 promoteToForeground(nextAlert, settings)
                 startAlarmEffects(settings)
-                launchFullScreenAlertActivity(nextAlert)
+                launchFullScreenAlertActivity(nextAlert, settings)
             } else {
                 restoreOriginalAlarmVolume()
                 stopSelfCleanly()
@@ -195,7 +203,7 @@ class AlarmForegroundService : Service() {
             if (nextAlert != null) {
                 promoteToForeground(nextAlert, settings)
                 startAlarmEffects(settings)
-                launchFullScreenAlertActivity(nextAlert)
+                launchFullScreenAlertActivity(nextAlert, settings)
             } else {
                 restoreOriginalAlarmVolume()
                 stopSelfCleanly()
@@ -224,7 +232,7 @@ class AlarmForegroundService : Service() {
                 val settings = repository.getSettings()
                 promoteToForeground(nextAlert, settings)
                 startAlarmEffects(settings)
-                launchFullScreenAlertActivity(nextAlert)
+                launchFullScreenAlertActivity(nextAlert, settings)
             } else {
                 restoreOriginalAlarmVolume()
                 stopSelfCleanly()
@@ -294,7 +302,7 @@ class AlarmForegroundService : Service() {
             .build()
     }
 
-    private fun launchFullScreenAlertActivity(alert: ShiftAlertPayload) {
+    private fun launchFullScreenAlertActivity(alert: ShiftAlertPayload, settings: AppSettings) {
         val intent = Intent(this, AlarmAlertActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -304,6 +312,13 @@ class AlarmForegroundService : Service() {
             putExtra(AlarmAlertActivity.EXTRA_ALERT_ID, alert.alertId)
         }
         runCatching { startActivity(intent) }
+
+        // Auxiliar BAL (Android 14+): se o Shizuku estiver ativo, garante abertura imediata da tela de alerta
+        if (settings.shizukuTurboEnabled && shizukuManager.isReady()) {
+            serviceScope.launch {
+                shizukuManager.launchAlertActivityAux()
+            }
+        }
     }
 
     private fun startAlarmEffects(settings: AppSettings) {
@@ -352,7 +367,7 @@ class AlarmForegroundService : Service() {
                 val settings = repository.getSettings()
                 promoteToForeground(nextAlert, settings)
                 startAlarmEffects(settings)
-                launchFullScreenAlertActivity(nextAlert)
+                launchFullScreenAlertActivity(nextAlert, settings)
             } else {
                 restoreOriginalAlarmVolume()
                 stopSelfCleanly()
@@ -413,10 +428,20 @@ class AlarmForegroundService : Service() {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
+        // Roteia explicitamente para o alto-falante interno quando configurado (ignora Bluetooth)
+        val builtInSpeaker = if (settings.forceSpeakerOutput) {
+            applyForceSpeakerRouting(audioManager)
+        } else {
+            null
+        }
+
         runCatching {
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(audioAttributes)
                 setDataSource(this@AlarmForegroundService, targetUri)
+                if (builtInSpeaker != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    setPreferredDevice(builtInSpeaker)
+                }
                 isLooping = true
                 prepare()
                 start()
@@ -428,10 +453,69 @@ class AlarmForegroundService : Service() {
                 mediaPlayer = MediaPlayer().apply {
                     setAudioAttributes(audioAttributes)
                     setDataSource(this@AlarmForegroundService, fallbackUri)
+                    if (builtInSpeaker != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        setPreferredDevice(builtInSpeaker)
+                    }
                     isLooping = true
                     prepare()
                     start()
                 }
+            }
+        }
+    }
+
+    /**
+     * Força a saída de áudio do alarme no alto-falante interno do aparelho mesmo com fones/carro
+     * Bluetooth conectados, salvando o roteamento original para restauração imediata ao encerrar.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyForceSpeakerRouting(audioManager: AudioManager?): AudioDeviceInfo? {
+        if (audioManager == null) return null
+
+        val outputSpeaker = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commSpeaker = audioManager.availableCommunicationDevices
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            if (commSpeaker != null) {
+                runCatching {
+                    if (audioManager.setCommunicationDevice(commSpeaker)) {
+                        appliedCommunicationSpeaker = true
+                    }
+                }
+            }
+        } else {
+            if (savedSpeakerphoneOn == null) {
+                savedSpeakerphoneOn = audioManager.isSpeakerphoneOn
+            }
+            if (savedAudioMode == null) {
+                savedAudioMode = audioManager.mode
+            }
+            runCatching {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager.isSpeakerphoneOn = true
+            }
+        }
+        return outputSpeaker
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restoreOriginalAudioRouting() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (appliedCommunicationSpeaker) {
+                appliedCommunicationSpeaker = false
+                runCatching { audioManager.clearCommunicationDevice() }
+            }
+        } else {
+            savedSpeakerphoneOn?.let { orig ->
+                savedSpeakerphoneOn = null
+                runCatching { audioManager.isSpeakerphoneOn = orig }
+            }
+            savedAudioMode?.let { origMode ->
+                savedAudioMode = null
+                runCatching { audioManager.mode = origMode }
             }
         }
     }
@@ -482,6 +566,7 @@ class AlarmForegroundService : Service() {
         mediaPlayer = null
 
         runCatching { getVibratorCompat()?.cancel() }
+        restoreOriginalAudioRouting()
         queueManager.setRinging(false)
     }
 

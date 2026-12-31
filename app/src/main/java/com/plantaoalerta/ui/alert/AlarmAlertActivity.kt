@@ -23,19 +23,25 @@ import com.plantaoalerta.service.AccessibilityBridge
 import com.plantaoalerta.service.AlarmForegroundService
 import com.plantaoalerta.service.AlarmQueueManager
 import com.plantaoalerta.service.PendingIntentRegistry
+import com.plantaoalerta.shizuku.ShizukuManager
 import com.plantaoalerta.ui.theme.PlantaoAlertaTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
  * Activity de alerta em tela cheia exibida sobre a tela bloqueada (setShowWhenLocked + setTurnScreenOn).
- * Coordena o fluxo de abertura de notificação:
- * 1) Encerra alarme imediatamente e restaura volume.
- * 2) Copia mensagem padrão para o Clipboard (Plano B garantido).
- * 3) Solicita desbloqueio via KeyguardManager (+ PIN opt-in via AccessibilityService quando ativado).
- * 4) Dispara a PendingIntent do chat exato (com fallback para PendingIntent mais recente / app)
- *    e arma o pré-preenchimento sincronizado sem envio automático.
+ * Coordena o fluxo de abertura de notificação com suporte opcional ao Modo Turbo (Shizuku) e
+ * fallback automático e silencioso para o modo padrão:
+ * 1) Encerra alarme, vibração e restaura volume/roteamento de áudio imediatamente.
+ * 2) Copia mensagem padrão para o Clipboard (Plano B garantido + base para KEYCODE_PASTE).
+ * 3) Se bloqueado + Auto-PIN opt-in: tenta Shizuku (`input keyevent/swipe/text`) com fallback para
+ *    KeyguardManager + AccessibilityService / desbloqueio manual.
+ * 4) Dispara a PendingIntent do chat exato (com auxiliar BAL via Shizuku se necessário) e injeta
+ *    o texto predefinido (Acessibilidade ou Shizuku ASCII/KEYCODE_PASTE) SEM enviar automaticamente.
  */
 @AndroidEntryPoint
 class AlarmAlertActivity : ComponentActivity() {
@@ -55,7 +61,9 @@ class AlarmAlertActivity : ComponentActivity() {
     @Inject
     lateinit var securePrefs: SecurePreferencesManager
 
-    // Impede que a Activity feche antes de concluir requestDismissKeyguard() + PendingIntent
+    @Inject
+    lateinit var shizukuManager: ShizukuManager
+
     private val isUnlockingToOpen = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,7 +76,6 @@ class AlarmAlertActivity : ComponentActivity() {
                 val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
                 val unlocking by isUnlockingToOpen
 
-                // Fecha a Activity automaticamente assim que a fila esvaziar (e não houver unlock em andamento)
                 LaunchedEffect(queueState.currentAlert, unlocking) {
                     if (queueState.currentAlert == null && !unlocking) {
                         finish()
@@ -119,48 +126,77 @@ class AlarmAlertActivity : ComponentActivity() {
     private fun handleOpenNotificationFlow(alert: ShiftAlertPayload, settings: AppSettings) {
         isUnlockingToOpen.value = true
 
-        // 1. Encerra alarme, vibração e restaura volume imediatamente
+        // 1. Encerra alarme, vibração e restaura volume/alto-falante imediatamente
         AlarmForegroundService.sendAction(this, AlarmForegroundService.ACTION_OPEN_ALERT)
 
-        // 2. Plano B (Fallback de Clipboard): sempre copia a mensagem predefinida antes de sair
+        // 2. Plano B (Clipboard) + preparação para KEYCODE_PASTE via Shizuku (acentos/emojis)
         val replyMessage = settings.resolveReplyMessageForGroup(alert.groupTitle)
         copyToClipboard(replyMessage)
 
-        // 3. Desbloqueio da tela (KeyguardManager + PIN automático opt-in)
+        // 3. Desbloqueio da tela (Shizuku Turbo prioritário se opt-in PIN + Shizuku ativo; fallback automático)
         val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val isLocked = keyguardManager?.isKeyguardLocked == true
 
         if (isLocked && keyguardManager != null) {
-            // Se o usuário habilitou explicitamente o desbloqueio por PIN e o serviço de acessibilidade está ativo
-            if (settings.autoPinUnlockEnabled &&
-                accessibilityBridge.isAccessibilityRunning.value &&
-                securePrefs.hasUnlockPin()
-            ) {
-                accessibilityBridge.armPinUnlock(securePrefs.getUnlockPin())
-            }
+            val canTryShizukuPin = settings.autoPinUnlockEnabled &&
+                settings.shizukuTurboEnabled &&
+                securePrefs.hasUnlockPin() &&
+                shizukuManager.isReady()
 
-            keyguardManager.requestDismissKeyguard(
-                this,
-                object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() {
-                        accessibilityBridge.clearPinUnlock()
-                        openTargetChatAndArmPrefill(alert, replyMessage, settings)
+            if (canTryShizukuPin) {
+                lifecycleScope.launch {
+                    val attempted = shizukuManager.unlockScreenWithPin(securePrefs.getUnlockPin())
+                    if (attempted) {
+                        delay(520L)
                     }
-
-                    override fun onDismissCancelled() {
-                        accessibilityBridge.clearPinUnlock()
-                        isUnlockingToOpen.value = false
-                    }
-
-                    override fun onDismissError() {
-                        accessibilityBridge.clearPinUnlock()
+                    if (!keyguardManager.isKeyguardLocked) {
+                        // Desbloqueado com sucesso pelo Shizuku Turbo!
                         openTargetChatAndArmPrefill(alert, replyMessage, settings)
+                    } else {
+                        // Fallback silencioso para KeyguardManager + AccessibilityService / desbloqueio manual
+                        requestStandardKeyguardUnlock(keyguardManager, alert, replyMessage, settings)
                     }
                 }
-            )
+            } else {
+                requestStandardKeyguardUnlock(keyguardManager, alert, replyMessage, settings)
+            }
         } else {
             openTargetChatAndArmPrefill(alert, replyMessage, settings)
         }
+    }
+
+    private fun requestStandardKeyguardUnlock(
+        keyguardManager: KeyguardManager,
+        alert: ShiftAlertPayload,
+        replyMessage: String,
+        settings: AppSettings
+    ) {
+        if (settings.autoPinUnlockEnabled &&
+            accessibilityBridge.isAccessibilityRunning.value &&
+            securePrefs.hasUnlockPin()
+        ) {
+            accessibilityBridge.armPinUnlock(securePrefs.getUnlockPin())
+        }
+
+        keyguardManager.requestDismissKeyguard(
+            this,
+            object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() {
+                    accessibilityBridge.clearPinUnlock()
+                    openTargetChatAndArmPrefill(alert, replyMessage, settings)
+                }
+
+                override fun onDismissCancelled() {
+                    accessibilityBridge.clearPinUnlock()
+                    isUnlockingToOpen.value = false
+                }
+
+                override fun onDismissError() {
+                    accessibilityBridge.clearPinUnlock()
+                    openTargetChatAndArmPrefill(alert, replyMessage, settings)
+                }
+            }
+        )
     }
 
     private fun openTargetChatAndArmPrefill(
@@ -170,7 +206,8 @@ class AlarmAlertActivity : ComponentActivity() {
     ) {
         lifecycleScope.launch {
             try {
-                if (settings.autoPrefillEnabled && accessibilityBridge.isAccessibilityRunning.value) {
+                val accessibilityRunning = accessibilityBridge.isAccessibilityRunning.value
+                if (settings.autoPrefillEnabled && accessibilityRunning) {
                     accessibilityBridge.armPrefill(
                         targetPackage = alert.packageName,
                         messageText = replyMessage,
@@ -178,10 +215,30 @@ class AlarmAlertActivity : ComponentActivity() {
                     )
                 }
 
-                val launched = pendingIntentRegistry.launchChatWithFallback(this@AlarmAlertActivity, alert)
+                var launched = pendingIntentRegistry.launchChatWithFallback(this@AlarmAlertActivity, alert)
+
+                // Auxiliar BAL (Android 14+): se PendingIntent/launch padrão falhou, tenta abrir via Shizuku
+                if (!launched && settings.shizukuTurboEnabled && shizukuManager.isReady()) {
+                    launched = shizukuManager.launchPackageAux(alert.packageName)
+                }
+
+                // Injeção rápida via Shizuku (ASCII ou KEYCODE_PASTE para acentos/emojis) caso Acessibilidade
+                // esteja desativada ou não conclua a tempo — executada em escopo independente da Activity
+                if (launched && settings.autoPrefillEnabled && settings.shizukuTurboEnabled && shizukuManager.isReady()) {
+                    val waitBeforeShizukuPasteMs = if (accessibilityRunning) 950L else 650L
+                    CoroutineScope(Dispatchers.IO).launch {
+                        delay(waitBeforeShizukuPasteMs)
+                        val stillPendingOrNoAcc = !accessibilityRunning || accessibilityBridge.peekValidPrefill() != null
+                        if (stillPendingOrNoAcc) {
+                            accessibilityBridge.clearPrefill()
+                            shizukuManager.injectReplyText(replyMessage)
+                        }
+                    }
+                }
+
                 if (alert.isTest) {
                     val msg = if (launched) {
-                        "Teste concluído! Mensagem \"$replyMessage\" copiada e pré-preenchimento armado."
+                        "Teste concluído! Mensagem \"$replyMessage\" copiada e pré-preenchimento acionado."
                     } else {
                         "Teste concluído! Mensagem \"$replyMessage\" copiada para a área de transferência."
                     }
@@ -195,7 +252,6 @@ class AlarmAlertActivity : ComponentActivity() {
                 }
             } finally {
                 isUnlockingToOpen.value = false
-                // Fecha a tela de alerta apenas se não houver próximo item já aguardando na fila FIFO
                 if (queueManager.getCurrentAlert() == null) {
                     finish()
                 }

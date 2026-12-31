@@ -34,6 +34,13 @@
 -dontwarn com.google.mediapipe.**
 -dontwarn org.tensorflow.lite.**
 
+# Shizuku API, Provider e AIDL UserService
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-keep class com.plantaoalerta.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-dontwarn moe.shizuku.**
+
 # Room Database
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**

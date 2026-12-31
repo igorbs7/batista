@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -43,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,18 +57,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.plantaoalerta.shizuku.ShizukuStatus
+import com.plantaoalerta.ui.settings.SettingsViewModel
 import com.plantaoalerta.ui.theme.PlantaoColors
 
 @Composable
 fun OnboardingScreen(
     showFinishButton: Boolean = false,
-    onFinishOnboarding: (() -> Unit)? = null
+    onFinishOnboarding: (() -> Unit)? = null,
+    settingsViewModel: SettingsViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val shizukuState by settingsViewModel.shizukuUiState.collectAsState()
     var audit by remember { mutableStateOf(PermissionChecker.audit(context)) }
 
     // Atualiza o status das permissões automaticamente ao retornar das Configurações do Android
@@ -74,6 +81,7 @@ fun OnboardingScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 audit = PermissionChecker.audit(context)
+                settingsViewModel.refreshShizukuStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -132,6 +140,68 @@ fun OnboardingScreen(
                     color = PlantaoColors.PurpleAccent,
                     trackColor = PlantaoColors.SurfaceElevated
                 )
+            }
+        }
+
+        // Atalho opcional de 1 clique via Shizuku (quando instalado/disponível)
+        if (shizukuState.snapshot.status != ShizukuStatus.NOT_INSTALLED) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF151226)),
+                    border = BorderStroke(1.dp, PlantaoColors.PurpleAccent.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = PlantaoColors.PurpleAccent)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Modo Turbo (Shizuku): ${shizukuState.snapshot.status.label}",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                        Text(
+                            text = "Com o Shizuku ativo, você pode liberar Configurações Restritas (Sideloading), Notificações, Tela Cheia, Alarmes Exatos e Acessibilidade em 1 clique.",
+                            color = PlantaoColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        when (shizukuState.snapshot.status) {
+                            ShizukuStatus.NEEDS_PERMISSION -> {
+                                Button(
+                                    onClick = settingsViewModel::requestShizukuPermission,
+                                    colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.YellowBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Solicitar Permissão do Shizuku", color = Color.Black, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            ShizukuStatus.ACTIVE_AND_AUTHORIZED -> {
+                                Button(
+                                    onClick = {
+                                        settingsViewModel.applyPermissionsViaShizuku(
+                                            includeAccessibility = true,
+                                            onCompleted = { audit = PermissionChecker.audit(context) }
+                                        )
+                                    },
+                                    enabled = !shizukuState.isBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.PurpleAccent),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (shizukuState.isBusy) "Aplicando via Shizuku..." else "Aplicar Permissões via Shizuku",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
             }
         }
 
