@@ -509,21 +509,26 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onSoffiaResumeCheck() {
-        if (soffiaWebMonitor.consumeAutoSyncOnReturn()) {
-            testSoffiaConnectionAndSync()
+        if (soffiaWebMonitor.consumeDirectSyncOnReturn()) {
+            viewModelScope.launch {
+                val res = soffiaWebMonitor.runSyncCycle(isManual = true, directFromConcluir = true)
+                _soffiaLastSyncResult.value = res
+                _feedbackMessage.value = res.message
+            }
         }
     }
 
     fun testSoffiaConnectionAndSync() {
         viewModelScope.launch {
-            _isSoffiaSyncing.value = true
-            try {
-                val res = soffiaWebMonitor.runSyncCycle(isManual = true)
-                _soffiaLastSyncResult.value = res
-                _feedbackMessage.value = res.message
-            } finally {
-                _isSoffiaSyncing.value = false
-            }
+            val res = soffiaWebMonitor.runSyncCycle(isManual = true, directFromConcluir = false)
+            _soffiaLastSyncResult.value = res
+            _feedbackMessage.value = res.message
+        }
+    }
+
+    fun resetSoffiaSession() {
+        viewModelScope.launch {
+            _feedbackMessage.value = soffiaWebMonitor.resetSessionAndReload()
         }
     }
 

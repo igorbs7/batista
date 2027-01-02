@@ -85,14 +85,22 @@ class SoffiaShiftsViewModel @Inject constructor(
     }
 
     fun onScreenResumed() {
-        if (soffiaWebMonitor.consumeAutoSyncOnReturn()) {
-            testConnectionAndSync()
+        if (soffiaWebMonitor.consumeDirectSyncOnReturn()) {
+            viewModelScope.launch {
+                _lastSyncEvent.value = soffiaWebMonitor.runSyncCycle(
+                    isManual = true,
+                    directFromConcluir = true
+                )
+            }
         }
     }
 
     fun testConnectionAndSync() {
         viewModelScope.launch {
-            _lastSyncEvent.value = soffiaWebMonitor.runSyncCycle(isManual = true)
+            _lastSyncEvent.value = soffiaWebMonitor.runSyncCycle(
+                isManual = true,
+                directFromConcluir = false
+            )
         }
     }
 

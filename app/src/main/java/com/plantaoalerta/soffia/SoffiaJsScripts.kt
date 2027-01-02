@@ -85,8 +85,38 @@ object SoffiaJsScripts {
     }
 
     /**
-     * Script assíncrono completo para a WebView headless:
-     * 1. Detecta sessão expirada (`/login` ou formulário de login/hCaptcha explícito).
+     * Refresh suave via navegação interna da SPA (sem chamar webView.reload()),
+     * preservando tokens em memória e disparando atualização da lista "Escalas" / "Schedules".
+     */
+    fun buildSoftRefreshScript(): String {
+        return """
+            (function() {
+              try {
+                function norm(s) {
+                  return (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+                var clickables = Array.prototype.slice.call(document.querySelectorAll('a, button, [role="tab"], [role="menuitem"], nav li'));
+                for (var i = 0; i < clickables.length; i++) {
+                  var el = clickables[i];
+                  var rect = el.getBoundingClientRect();
+                  if (rect.width <= 4 || rect.height <= 4) continue;
+                  var t = norm(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+                  if (t === 'escalas' || t === 'schedules' || t === 'atualizar' || t === 'refresh') {
+                    el.click();
+                    return 'SOFT_CLICKED:' + t;
+                  }
+                }
+                return 'DOM_LIVE';
+              } catch (e) {
+                return 'ERR';
+              }
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Script assíncrono completo para a WebView compartilhada:
+     * 1. Detecta sessão expirada (`/login` ou `<input type="password">` visível).
      * 2. Fecha automaticamente pop-ups/modais promocionais (role="dialog", botões Fechar/Close/Entendi/Pular/Ok/×, tecla Escape).
      * 3. Em layout compacto mobile, clica na aba/botão "Disponíveis" / "Available" se o painel ainda não estiver aberto.
      * 4. Usa MutationObserver + polling a cada 500ms (timeout ~8s) aguardando âncoras PT/EN e renderização da SPA.
@@ -99,7 +129,10 @@ object SoffiaJsScripts {
 
         return """
             (function() {
-              if (window.__plantaoSoffiaRunning) return;
+              // Limpa eventual execução pendente anterior para permitir nova leitura limpa na mesma instância
+              if (window.__plantaoSoffiaCancelPrev) {
+                try { window.__plantaoSoffiaCancelPrev(); } catch (e) {}
+              }
               window.__plantaoSoffiaRunning = true;
 
               var POLL_MS = 500;
@@ -110,6 +143,13 @@ object SoffiaJsScripts {
               var finished = false;
               var observer = null;
               var timerId = null;
+
+              window.__plantaoSoffiaCancelPrev = function() {
+                finished = true;
+                window.__plantaoSoffiaRunning = false;
+                try { if (observer) observer.disconnect(); } catch (e) {}
+                try { if (timerId) clearTimeout(timerId); } catch (e) {}
+              };
 
               function norm(str) {
                 return (str || '')

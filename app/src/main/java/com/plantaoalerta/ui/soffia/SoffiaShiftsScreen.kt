@@ -84,12 +84,11 @@ fun SoffiaShiftsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Sem redirecionamento automático em falha (evita loop infinito de login):
+    // apenas exibe o status real e o motivo no card, mantendo a reabertura de login no botão manual "Conectar"
     LaunchedEffect(syncEvent) {
         syncEvent?.let { result ->
             onShowSnackbar(result.message)
-            if (result.sessionExpired) {
-                context.startActivity(Intent(context, SoffiaConnectActivity::class.java))
-            }
             viewModel.consumeSyncEvent()
         }
     }

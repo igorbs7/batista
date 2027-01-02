@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -137,12 +138,9 @@ fun SettingsScreen(
     val settings = uiState.settings
     val context = LocalContext.current
 
-    // Redireciona automaticamente para "Conectar Soffia" se o teste detectar sessão expirada
+    // Sem redirecionamento automático em falha (evita loop de login): consome evento silenciosamente
     LaunchedEffect(soffiaSyncEvent) {
-        soffiaSyncEvent?.let { res ->
-            if (res.sessionExpired) {
-                context.startActivity(Intent(context, SoffiaConnectActivity::class.java))
-            }
+        if (soffiaSyncEvent != null) {
             viewModel.consumeSoffiaSyncEvent()
         }
     }
@@ -311,7 +309,8 @@ fun SettingsScreen(
                     viewModel.loadLaunchableAppsForSoffiaPicker()
                     showSoffiaAppPickerDialog = true
                 },
-                onCopyDomSnippet = viewModel::copySoffiaDomSnippet
+                onCopyDomSnippet = viewModel::copySoffiaDomSnippet,
+                onResetSession = viewModel::resetSoffiaSession
             )
         }
 
@@ -1540,9 +1539,11 @@ private fun SoffiaWebSettingsCard(
     onRemoveBlockedLocation: (String) -> Unit,
     onSelectOpenTarget: (SoffiaOpenTarget) -> Unit,
     onOpenManualAppPicker: () -> Unit,
-    onCopyDomSnippet: () -> Unit
+    onCopyDomSnippet: () -> Unit,
+    onResetSession: () -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
     val status = soffiaState.runtime.status
     val statusColor = when (status) {
         SoffiaMonitorStatus.CONNECTED -> PlantaoColors.GreenBorder
@@ -1752,6 +1753,50 @@ private fun SoffiaWebSettingsCard(
             Spacer(modifier = Modifier.width(6.dp))
             Text("Copiar trecho do DOM (Diagnóstico)", fontSize = 12.sp)
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Botão "Desconectar / Resetar Sessão" (limpa cookies, WebStorage, localStorage/sessionStorage e recarrega)
+        OutlinedButton(
+            onClick = { showResetConfirmDialog = true },
+            enabled = !soffiaState.isSyncing,
+            border = BorderStroke(1.dp, PlantaoColors.RedBorder.copy(alpha = 0.7f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.Logout, contentDescription = null, tint = PlantaoColors.RedBorder, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Desconectar / Resetar Sessão", color = Color(0xFFFECACA), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            containerColor = PlantaoColors.SurfaceCard,
+            title = { Text("Desconectar / Resetar Sessão?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Isso limpará todos os cookies, cache, localStorage e sessionStorage da WebView da Soffia e recarregará web.soffia.co do zero. Útil se a sessão corromper ou travar.",
+                    color = PlantaoColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetSession()
+                    }
+                ) {
+                    Text("Resetar Sessão", color = PlantaoColors.RedBorder, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) {
+                    Text("Cancelar", color = PlantaoColors.TextSecondary)
+                }
+            }
+        )
     }
 }
 

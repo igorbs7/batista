@@ -1,6 +1,5 @@
 package com.plantaoalerta.soffia
 
-import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
@@ -10,8 +9,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.http.SslError
-import android.os.Build
-import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -19,7 +16,6 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.app.NotificationCompat
@@ -36,6 +32,7 @@ import com.plantaoalerta.ui.soffia.SoffiaConnectActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,17 +47,18 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Motor de rastreamento em segundo plano da seção "Disponíveis" / "Available" da Soffia Web:
- * - Toda interação com a WebView headless ocorre estritamente na Main Thread (Dispatchers.Main.immediate).
- * - Protegido por Mutex + AtomicBoolean para impedir leituras simultâneas.
- * - Valida rede (NET_CAPABILITY_INTERNET + NET_CAPABILITY_VALIDATED) antes de carregar a página.
- * - Sobrevive a crash do processo de renderização via `onRenderProcessGone()` retornando `true`.
- * - Detecta quebra de layout/DOM bilíngue (PT/EN) após 3 ciclos consecutivos sem âncoras.
- * - Deduplica com hash normalizado persistente em Room + limpeza automática > 30 dias.
+ * Motor de rastreamento da seção "Disponíveis" / "Available" da Soffia Web usando a
+ * WebView ÚNICA compartilhada (`SoffiaWebViewHolder`):
+ * - Nunca cria uma segunda WebView em background (mantém cookies, localStorage, sessionStorage
+ *   e tokens em memória da SPA intactos após o login).
+ * - Força viewport 1280x1920 na Main Thread antes de cada leitura em segundo plano.
+ * - Prioriza leitura direta / refresh suave na SPA antes de recorrer a `webView.reload()`.
+ * - Protegido por Mutex + validação de rede (`NET_CAPABILITY_VALIDATED`) + `onRenderProcessGone()`.
  */
 @Singleton
 class SoffiaWebMonitor @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val webViewHolder: SoffiaWebViewHolder,
     private val repository: PlantaoRepository,
     private val shiftFilter: SoffiaShiftFilter,
     private val exactAlarmScheduler: ExactAlarmScheduler,
@@ -68,9 +66,8 @@ class SoffiaWebMonitor @Inject constructor(
 ) {
     private val checkMutex = Mutex()
     private val isChecking = AtomicBoolean(false)
-    private val pendingAutoSyncOnReturn = AtomicBoolean(false)
+    private val pendingDirectSyncOnReturn = AtomicBoolean(false)
 
-    private var headlessWebView: WebView? = null
     private var activeScrapeDeferred: CompletableDeferred<ScrapeOutcome>? = null
     private var consecutiveDomErrors: Int = 0
 
@@ -80,11 +77,7 @@ class SoffiaWebMonitor @Inject constructor(
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    fun requestAutoSyncOnReturn() {
-        pendingAutoSyncOnReturn.set(true)
-    }
-
-    fun consumeAutoSyncOnReturn(): Boolean = pendingAutoSyncOnReturn.getAndSet(false)
+    val jsBridge: SoffiaJsBridge = SoffiaJsBridge()
 
     private sealed class ScrapeOutcome {
         data class Completed(val payload: SoffiaScrapePayloadDto) : ScrapeOutcome()
@@ -92,9 +85,6 @@ class SoffiaWebMonitor @Inject constructor(
         data class RenderCrash(val reason: String) : ScrapeOutcome()
     }
 
-    /**
-     * Interface JS protegida no proguard-rules.pro para entrega assíncrona do JSON extraído da SPA.
-     */
     inner class SoffiaJsBridge {
         @JavascriptInterface
         fun onScrapeResult(rawJson: String) {
@@ -107,15 +97,28 @@ class SoffiaWebMonitor @Inject constructor(
         }
     }
 
-    fun isSyncInProgress(): Boolean = isChecking.get()
+    fun requestDirectSyncOnReturn() {
+        pendingDirectSyncOnReturn.set(true)
+    }
+
+    fun consumeDirectSyncOnReturn(): Boolean = pendingDirectSyncOnReturn.getAndSet(false)
 
     /**
-     * Executa um ciclo completo de verificação da Soffia Web.
-     * Se já houver um ciclo rodando:
-     * - Em chamada automática (`isManual = false`): ignora silenciosamente para não empilhar.
-     * - Em chamada manual (`isManual = true`): aguarda o término via Mutex.
+     * Executa um ciclo de verificação da Soffia Web na WebView única compartilhada.
+     * @param isManual true quando acionado pelo usuário ("Testar Conexão e Sincronizar" ou "✓ Concluir").
+     * @param directFromConcluir true logo após tocar em "✓ Concluir": lê o DOM já logado sem reload.
      */
-    suspend fun runSyncCycle(isManual: Boolean): SoffiaSyncResult {
+    suspend fun runSyncCycle(
+        isManual: Boolean,
+        directFromConcluir: Boolean = false
+    ): SoffiaSyncResult {
+        if (webViewHolder.isAttachedToUi()) {
+            return SoffiaSyncResult(
+                status = _runtimeState.value.status,
+                message = "Tela Conectar Soffia aberta; sincronização aguardando conclusão."
+            )
+        }
+
         if (!isManual && !isChecking.compareAndSet(false, true)) {
             return SoffiaSyncResult(
                 status = _runtimeState.value.status,
@@ -127,7 +130,7 @@ class SoffiaWebMonitor @Inject constructor(
             isChecking.set(true)
             _isSyncing.value = true
             try {
-                executeLockedSyncCycle(isManual)
+                executeLockedSyncCycle(isManual = isManual, directFromConcluir = directFromConcluir)
             } finally {
                 isChecking.set(false)
                 _isSyncing.value = false
@@ -135,10 +138,44 @@ class SoffiaWebMonitor @Inject constructor(
         }
     }
 
-    private suspend fun executeLockedSyncCycle(isManual: Boolean): SoffiaSyncResult {
+    /**
+     * Reset completo de sessão (botão "Desconectar / Resetar Sessão" em Configurações).
+     */
+    suspend fun resetSessionAndReload(): String = checkMutex.withLock {
+        isChecking.set(true)
+        _isSyncing.value = true
+        try {
+            exactAlarmScheduler.cancelSoffiaSync()
+            withContext(Dispatchers.Main.immediate) {
+                webViewHolder.resetSessionOnMainThread(jsBridge, JS_BRIDGE_NAME)
+            }
+            repository.replaceSoffiaActiveShifts(emptyList())
+            repository.updateSettings {
+                it.copy(
+                    soffiaEnabled = false,
+                    soffiaLastLoginMillis = 0L,
+                    soffiaLastSyncMillis = 0L,
+                    soffiaNeedsInitialSilentSeed = true
+                )
+            }
+            consecutiveDomErrors = 0
+            _runtimeState.value = SoffiaRuntimeState(
+                status = SoffiaMonitorStatus.IDLE,
+                lastStatusDetail = "Sessão limpa (cookies, localStorage e sessionStorage zerados). Faça login novamente."
+            )
+            "Sessão da Soffia desconectada e resetada com sucesso."
+        } finally {
+            isChecking.set(false)
+            _isSyncing.value = false
+        }
+    }
+
+    private suspend fun executeLockedSyncCycle(
+        isManual: Boolean,
+        directFromConcluir: Boolean
+    ): SoffiaSyncResult {
         val settings = repository.getSettings()
 
-        // Respeita pausa global e Horário de Silêncio em ciclos automáticos
         if (!isManual) {
             if (!settings.soffiaEnabled) {
                 updateRuntimeStatus(SoffiaMonitorStatus.IDLE, "Monitoramento Soffia desativado")
@@ -154,11 +191,10 @@ class SoffiaWebMonitor @Inject constructor(
             }
         }
 
-        // Valida conectividade estável ANTES de tocar na WebView (previne falso logout em deslocamento)
         if (!hasValidatedInternet()) {
             updateRuntimeStatus(
                 SoffiaMonitorStatus.WAITING_NETWORK,
-                "Sem internet validada (transição Wi-Fi/4G/5G) — cookies preservados"
+                "Sem internet validada (transição Wi-Fi/4G/5G) — sessão e cookies preservados"
             )
             return SoffiaSyncResult(
                 status = SoffiaMonitorStatus.WAITING_NETWORK,
@@ -166,16 +202,15 @@ class SoffiaWebMonitor @Inject constructor(
             )
         }
 
-        updateRuntimeStatus(SoffiaMonitorStatus.CHECKING, "Carregando web.soffia.co...")
+        updateRuntimeStatus(SoffiaMonitorStatus.CHECKING, "Lendo seção Disponíveis na WebView compartilhada...")
 
-        val outcome = loadAndScrapeOnMainThread()
+        val outcome = scrapeUsingSharedWebView(directFromConcluir = directFromConcluir)
         return when (outcome) {
             is ScrapeOutcome.NetworkError -> {
-                // Erro de rede transitório: mantém cookies e aguarda próximo ciclo sem loop de reload
                 updateRuntimeStatus(SoffiaMonitorStatus.WAITING_NETWORK, outcome.reason)
                 SoffiaSyncResult(
                     status = SoffiaMonitorStatus.WAITING_NETWORK,
-                    message = "Aguardando rede (${outcome.reason}). Cookies preservados."
+                    message = "Aguardando rede (${outcome.reason}). Sessão preservada."
                 )
             }
 
@@ -188,6 +223,144 @@ class SoffiaWebMonitor @Inject constructor(
             }
 
             is ScrapeOutcome.Completed -> handleScrapePayload(outcome.payload, settings)
+        }
+    }
+
+    /**
+     * Estratégia inteligente de leitura na WebView ÚNICA compartilhada (Main Thread):
+     * 1) Força viewport 1280x1920 para impedir congelamento/colapso 0x0 em background.
+     * 2) Se já estiver carregada em web.soffia.co (ex.: logo após ✓ Concluir ou ciclo periódico):
+     *    - Em `directFromConcluir`: lê o DOM imediatamente sem recarregar do zero!
+     *    - Em ciclos subsequentes: aplica refresh suave via JS (clique em "Escalas"/"Schedules")
+     *      preservando tokens em memória da SPA, e só recorre a `webView.reload()` como fallback
+     *      se a leitura suave falhar em localizar as âncoras!
+     * 3) Se a WebView ainda estiver vazia (`about:blank`), carrega `https://web.soffia.co`.
+     */
+    private suspend fun scrapeUsingSharedWebView(directFromConcluir: Boolean): ScrapeOutcome =
+        withContext(Dispatchers.Main.immediate) {
+            val wv = webViewHolder.getOrCreateWebView(jsBridge, JS_BRIDGE_NAME)
+            webViewHolder.ensureBackgroundViewport()
+
+            val currentUrl = wv.url.orEmpty()
+            val isLoadedOnSoffia = currentUrl.contains("soffia.co", ignoreCase = true)
+            val isCurrentlyOnLogin = currentUrl.contains("/login", ignoreCase = true)
+
+            if (isLoadedOnSoffia && !isCurrentlyOnLogin) {
+                // Tentativa 1: leitura direta (✓ Concluir) ou refresh suave via SPA sem webView.reload()
+                if (!directFromConcluir) {
+                    runCatching { wv.evaluateJavascript(SoffiaJsScripts.buildSoftRefreshScript(), null) }
+                    delay(850L)
+                }
+
+                val softOutcome = runScrapeScriptOnLiveDom(wv)
+                if (softOutcome is ScrapeOutcome.Completed &&
+                    (softOutcome.payload.status == "OK" || softOutcome.payload.status == "SESSION_EXPIRED")
+                ) {
+                    return@withContext softOutcome
+                }
+
+                // Fallback controlado: só faz reload() se o refresh suave não conseguiu ler as âncoras
+                if (softOutcome is ScrapeOutcome.Completed && softOutcome.payload.status == "DOM_MISSING" && !directFromConcluir) {
+                    return@withContext loadOrReloadAndScrape(wv, useReload = true)
+                }
+                return@withContext softOutcome
+            }
+
+            // WebView ainda não carregou web.soffia.co (ou estava em /login) -> carrega normalmente
+            loadOrReloadAndScrape(wv, useReload = isLoadedOnSoffia)
+        }
+
+    private suspend fun runScrapeScriptOnLiveDom(wv: WebView): ScrapeOutcome {
+        val deferred = CompletableDeferred<ScrapeOutcome>()
+        activeScrapeDeferred = deferred
+
+        wv.webViewClient = buildBackgroundWebViewClient(deferred, injectOnPageFinished = false)
+        wv.evaluateJavascript(SoffiaJsScripts.buildScrapeAvailableShiftsScript(JS_BRIDGE_NAME), null)
+
+        val result = withTimeoutOrNull(LIVE_DOM_SCRAPE_TIMEOUT_MS) {
+            deferred.await()
+        } ?: ScrapeOutcome.NetworkError("Timeout ao ler DOM vivo da Soffia Web")
+
+        activeScrapeDeferred = null
+        return result
+    }
+
+    private suspend fun loadOrReloadAndScrape(wv: WebView, useReload: Boolean): ScrapeOutcome {
+        val deferred = CompletableDeferred<ScrapeOutcome>()
+        activeScrapeDeferred = deferred
+
+        wv.webViewClient = buildBackgroundWebViewClient(deferred, injectOnPageFinished = true)
+
+        if (useReload) {
+            wv.reload()
+        } else {
+            wv.loadUrl(SoffiaJsScripts.SOFFIA_BASE_URL)
+        }
+
+        val result = withTimeoutOrNull(TOTAL_CYCLE_TIMEOUT_MS) {
+            deferred.await()
+        } ?: ScrapeOutcome.NetworkError("Timeout ao aguardar carregamento da Soffia Web")
+
+        activeScrapeDeferred = null
+        return result
+    }
+
+    private fun buildBackgroundWebViewClient(
+        deferred: CompletableDeferred<ScrapeOutcome>,
+        injectOnPageFinished: Boolean
+    ): WebViewClient {
+        val scrapeScript = SoffiaJsScripts.buildScrapeAvailableShiftsScript(JS_BRIDGE_NAME)
+        return object : WebViewClient() {
+            private var injected = false
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!injectOnPageFinished || deferred.isCompleted || injected) return
+                injected = true
+                view?.evaluateJavascript(scrapeScript, null)
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val desc = error?.description?.toString() ?: "Erro de rede"
+                    deferred.complete(ScrapeOutcome.NetworkError(desc))
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val code = errorResponse?.statusCode ?: 0
+                    if (code >= 500 || code == 0) {
+                        deferred.complete(ScrapeOutcome.NetworkError("HTTP $code na Soffia Web"))
+                    }
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?
+            ) {
+                handler?.cancel()
+                deferred.complete(ScrapeOutcome.NetworkError("Erro SSL transitório"))
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                webViewHolder.handleRenderProcessGone()
+                deferred.complete(ScrapeOutcome.RenderCrash("Renderizador WebView encerrado pelo sistema"))
+                return true
+            }
         }
     }
 
@@ -209,14 +382,14 @@ class SoffiaWebMonitor @Inject constructor(
             consecutiveDomErrors = 0
             repository.updateSettings { it.copy(soffiaEnabled = false) }
             exactAlarmScheduler.cancelSoffiaSync()
-            val detail = "URL: $shortUrl | Redirecionado para tela de login"
+            val detail = "URL: $shortUrl | Tela de login detectada — toque em Conectar/Login manualmente"
             updateRuntimeStatus(SoffiaMonitorStatus.SESSION_EXPIRED, detail)
             postSessionExpiredNotification()
             return SoffiaSyncResult(
                 status = SoffiaMonitorStatus.SESSION_EXPIRED,
                 sessionExpired = true,
                 currentUrl = payload.url,
-                message = "Sessão da Soffia expirou ($shortUrl). Faça login novamente."
+                message = "Sessão expirada ($shortUrl). Use o botão Login para reconectar."
             )
         }
 
@@ -243,8 +416,6 @@ class SoffiaWebMonitor @Inject constructor(
         // 3. Leitura bem-sucedida!
         consecutiveDomErrors = 0
         runCatching { CookieManager.getInstance().flush() }
-
-        // Limpeza automática de hashes com mais de 30 dias
         repository.purgeOldSoffiaHashes(maxAgeDays = 30)
 
         val isSilentInitialSeed = settings.soffiaNeedsInitialSilentSeed && !settings.soffiaAlertOnFirstSync
@@ -364,144 +535,15 @@ class SoffiaWebMonitor @Inject constructor(
         )
     }
 
-    private fun formatShortUrl(rawUrl: String): String {
-        val cleaned = rawUrl
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .trim()
-        return cleaned.ifBlank { "web.soffia.co" }.take(64)
-    }
-
-    /**
-     * Executa carregamento e extração estritamente na Main Thread para respeitar a arquitetura do WebView.
-     */
-    @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun loadAndScrapeOnMainThread(): ScrapeOutcome =
-        withContext(Dispatchers.Main.immediate) {
-            val deferred = CompletableDeferred<ScrapeOutcome>()
-            activeScrapeDeferred = deferred
-
-            val wv = ensureHeadlessWebViewOnMainThread()
-            val scrapeScript = SoffiaJsScripts.buildScrapeAvailableShiftsScript(JS_BRIDGE_NAME)
-
-            wv.webViewClient = object : WebViewClient() {
-                private var scriptInjectedForLoad = false
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    if (deferred.isCompleted || scriptInjectedForLoad) return
-                    scriptInjectedForLoad = true
-                    view?.evaluateJavascript(scrapeScript, null)
-                }
-
-                override fun onReceivedError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    error: WebResourceError?
-                ) {
-                    if (request?.isForMainFrame == true) {
-                        val desc = error?.description?.toString() ?: "Erro de rede"
-                        deferred.complete(ScrapeOutcome.NetworkError(desc))
-                    }
-                }
-
-                override fun onReceivedHttpError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    errorResponse: WebResourceResponse?
-                ) {
-                    if (request?.isForMainFrame == true) {
-                        val code = errorResponse?.statusCode ?: 0
-                        if (code >= 500 || code == 0) {
-                            deferred.complete(ScrapeOutcome.NetworkError("HTTP $code na Soffia Web"))
-                        }
-                    }
-                }
-
-                override fun onReceivedSslError(
-                    view: WebView?,
-                    handler: SslErrorHandler?,
-                    error: SslError?
-                ) {
-                    handler?.cancel()
-                    deferred.complete(ScrapeOutcome.NetworkError("Erro SSL transitório"))
-                }
-
-                override fun onRenderProcessGone(
-                    view: WebView?,
-                    detail: RenderProcessGoneDetail?
-                ): Boolean {
-                    // Sobrevivência a crash do processo de renderização: descarta instância morta sem fechar o app
-                    destroyHeadlessWebViewOnMainThread()
-                    deferred.complete(ScrapeOutcome.RenderCrash("Renderizador WebView encerrado pelo sistema"))
-                    return true
-                }
-            }
-
-            wv.loadUrl(SoffiaJsScripts.SOFFIA_BASE_URL)
-
-            val result = withTimeoutOrNull(TOTAL_CYCLE_TIMEOUT_MS) {
-                deferred.await()
-            } ?: ScrapeOutcome.NetworkError("Timeout ao aguardar resposta da Soffia Web")
-
-            activeScrapeDeferred = null
-            // Para carregamento pendente para economizar CPU/bateria entre ciclos
-            runCatching { headlessWebView?.stopLoading() }
-            result
-        }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun ensureHeadlessWebViewOnMainThread(): WebView {
-        headlessWebView?.let { return it }
-
-        val wv = WebView(context).apply {
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = SoffiaJsScripts.FIXED_USER_AGENT
-                blockNetworkImage = true // Economia de dados e RAM na WebView headless
-            }
-
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(this, true)
-
-            addJavascriptInterface(SoffiaJsBridge(), JS_BRIDGE_NAME)
-
-            // Simula viewport desktop/tablet (1280x2000) para renderizar o painel lateral "Disponíveis (N)"
-            val widthSpec = View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY)
-            val heightSpec = View.MeasureSpec.makeMeasureSpec(2000, View.MeasureSpec.EXACTLY)
-            measure(widthSpec, heightSpec)
-            layout(0, 0, 1280, 2000)
-        }
-
-        headlessWebView = wv
-        return wv
-    }
-
-    private fun destroyHeadlessWebViewOnMainThread() {
-        runCatching {
-            headlessWebView?.apply {
-                stopLoading()
-                removeJavascriptInterface(JS_BRIDGE_NAME)
-                destroy()
-            }
-        }
-        headlessWebView = null
-    }
-
-    fun markLoginCompletedNow(timestampMillis: Long) {
+    fun markLoginCompletedNow(timestampMillis: Long, currentUrl: String = "") {
         consecutiveDomErrors = 0
         _runtimeState.update {
             it.copy(
                 status = SoffiaMonitorStatus.CONNECTED,
                 lastLoginMillis = timestampMillis,
+                lastUrl = currentUrl.ifBlank { it.lastUrl },
                 consecutiveDomErrors = 0,
-                lastStatusDetail = "Login realizado — sincronizando..."
+                lastStatusDetail = "Sessão ativa em ${formatShortUrl(currentUrl)} — pronta para sincronizar"
             )
         }
     }
@@ -569,6 +611,14 @@ class SoffiaWebMonitor @Inject constructor(
         }
     }
 
+    private fun formatShortUrl(rawUrl: String): String {
+        val cleaned = rawUrl
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trim()
+        return cleaned.ifBlank { "web.soffia.co" }.take(64)
+    }
+
     private fun formatFullShiftText(card: SoffiaExtractedCardDto, shiftCode: String): String {
         val modalityLabel = if (card.modalidade == "TROCA") "TROCA" else "CESSÃO"
         return buildString {
@@ -587,7 +637,8 @@ class SoffiaWebMonitor @Inject constructor(
     }
 
     companion object {
-        private const val JS_BRIDGE_NAME = "SoffiaBridge"
+        const val JS_BRIDGE_NAME = "SoffiaBridge"
+        private const val LIVE_DOM_SCRAPE_TIMEOUT_MS = 11_000L
         private const val TOTAL_CYCLE_TIMEOUT_MS = 18_000L
         private const val DOM_ERROR_THRESHOLD = 3
         private const val NOTIFICATION_ID_SESSION_EXPIRED = 9201
