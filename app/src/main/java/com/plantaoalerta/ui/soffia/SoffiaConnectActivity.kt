@@ -2,6 +2,7 @@ package com.plantaoalerta.ui.soffia
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -11,6 +12,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,18 +54,16 @@ import com.plantaoalerta.soffia.SoffiaWebMonitor
 import com.plantaoalerta.ui.theme.PlantaoAlertaTheme
 import com.plantaoalerta.ui.theme.PlantaoColors
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
  * Tela dedicada "Conectar Soffia" com WebView persistente em https://web.soffia.co:
- * - Mantém cookies persistidos em disco (`CookieManager.flush()` pós-login, `onPause`, `onDestroy`).
- * - Usa o mesmo `FIXED_USER_AGENT` da WebView headless para evitar invalidação de sessão.
- * - Quando o preenchimento rápido (opt-in) está ativado, preenche apenas e-mail/senha via
- *   `JSONObject.quote()` + setter nativo + eventos `input`/`change`, deixando o hCaptcha e o
- *   clique em "Entrar" integralmente para o usuário.
+ * - Usa ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT) dentro de Box(Modifier.weight(1f).fillMaxWidth())
+ *   para impedir o colapso de altura (~40dp) em layouts SPA pós-login com height: 100% / 100vh.
+ * - Mantém cookies persistidos em disco (`CookieManager.flush()` pós-login, Concluir, onPause, onDestroy)
+ *   e o mesmo FIXED_USER_AGENT da WebView headless, sem jamais limpar cache/cookies.
+ * - Ao tocar em "✓ Concluir", faz flush dos cookies e agenda sincronização automática imediata na aba Soffia.
  */
 @AndroidEntryPoint
 class SoffiaConnectActivity : ComponentActivity() {
@@ -98,7 +98,7 @@ class SoffiaConnectActivity : ComponentActivity() {
                         TopAppBar(
                             colors = TopAppBarDefaults.topAppBarColors(containerColor = PlantaoColors.SurfaceCard),
                             navigationIcon = {
-                                IconButton(onClick = { finishAndSyncIfLoggedIn() }) {
+                                IconButton(onClick = { finishAndTriggerSync() }) {
                                     Icon(
                                         Icons.AutoMirrored.Rounded.ArrowBack,
                                         contentDescription = "Voltar",
@@ -125,7 +125,7 @@ class SoffiaConnectActivity : ComponentActivity() {
                                 IconButton(onClick = { webViewRef?.reload() }) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = "Recarregar", tint = Color.White)
                                 }
-                                TextButton(onClick = { finishAndSyncIfLoggedIn() }) {
+                                TextButton(onClick = { finishAndTriggerSync() }) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Rounded.Check, contentDescription = null, tint = PlantaoColors.GreenBorder)
                                         Spacer(modifier = Modifier.width(4.dp))
@@ -150,12 +150,18 @@ class SoffiaConnectActivity : ComponentActivity() {
                             )
                         }
 
-                        // key(recreateKey) força a criação de uma nova WebView limpa caso onRenderProcessGone ocorra
-                        key(recreateKey) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx -> createConfiguredWebView(ctx).also { webViewRef = it } }
-                            )
+                        // Ocupa 100% do espaço restante abaixo da TopAppBar (nunca dentro de verticalScroll)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            key(recreateKey) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx -> createConfiguredWebView(ctx).also { webViewRef = it } }
+                                )
+                            }
                         }
                     }
                 }
@@ -166,12 +172,18 @@ class SoffiaConnectActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createConfiguredWebView(ctx: android.content.Context): WebView {
         return WebView(ctx).apply {
+            // Obrigatório para impedir colapso de altura (~40dp) em SPAs com height: 100% / 100vh
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
                 useWideViewPort = true
-                loadWithOverviewMode = true
+                loadWithOverviewMode = false
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
@@ -192,20 +204,13 @@ class SoffiaConnectActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    val safeUrl = url.orEmpty().lowercase()
-                    val isLoginUrl = safeUrl.contains("/login") || safeUrl.contains("/signin") || safeUrl.contains("/auth")
+                    handleNavigationUrl(view, url)
+                }
 
-                    if (isLoginUrl) {
-                        sawLoginPage = true
-                        injectOptionalLoginAutofill(view)
-                    } else if (safeUrl.contains("soffia.co")) {
-                        // Cookies persistidos imediatamente ao sair de /login para área autenticada
-                        runCatching { CookieManager.getInstance().flush() }
-                        if (sawLoginPage && !loginRecorded) {
-                            loginRecorded = true
-                            recordSuccessfulLogin()
-                        }
-                    }
+                // Captura transições client-side da SPA (history.pushState) pós-login
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    handleNavigationUrl(view, url)
                 }
 
                 override fun onRenderProcessGone(
@@ -228,6 +233,22 @@ class SoffiaConnectActivity : ComponentActivity() {
             }
 
             loadUrl(SoffiaJsScripts.SOFFIA_BASE_URL)
+        }
+    }
+
+    private fun handleNavigationUrl(view: WebView?, url: String?) {
+        val safeUrl = url.orEmpty().lowercase()
+        val isLoginUrl = safeUrl.contains("/login")
+
+        if (isLoginUrl) {
+            sawLoginPage = true
+            injectOptionalLoginAutofill(view)
+        } else if (safeUrl.contains("soffia.co")) {
+            runCatching { CookieManager.getInstance().flush() }
+            if (sawLoginPage && !loginRecorded) {
+                loginRecorded = true
+                recordSuccessfulLogin()
+            }
         }
     }
 
@@ -260,21 +281,35 @@ class SoffiaConnectActivity : ComponentActivity() {
             }
             Toast.makeText(
                 this@SoffiaConnectActivity,
-                "Sessão da Soffia salva! Toque em Concluir para sincronizar os plantões.",
-                Toast.LENGTH_LONG
+                "Login detectado! Toque em ✓ Concluir para sincronizar agora.",
+                Toast.LENGTH_SHORT
             ).show()
         }
     }
 
-    private fun finishAndSyncIfLoggedIn() {
+    private fun finishAndTriggerSync() {
+        // 1. Garante persistência dos cookies de sessão em disco antes de fechar
         runCatching { CookieManager.getInstance().flush() }
-        // Dispara sincronização em segundo plano logo após sair da tela de login
-        CoroutineScope(Dispatchers.IO).launch {
-            val settings = repository.getSettings()
-            if (settings.soffiaEnabled || loginRecorded) {
-                soffiaWebMonitor.runSyncCycle(isManual = true)
+
+        val currentUrl = webViewRef?.url.orEmpty().lowercase()
+        val looksLoggedIn = currentUrl.contains("soffia.co") && !currentUrl.contains("/login")
+        if (looksLoggedIn && !loginRecorded) {
+            loginRecorded = true
+            val now = System.currentTimeMillis()
+            soffiaWebMonitor.markLoginCompletedNow(now)
+            lifecycleScope.launch {
+                repository.updateSettings { current ->
+                    current.copy(
+                        soffiaLastLoginMillis = now,
+                        soffiaNeedsInitialSilentSeed = true
+                    )
+                }
             }
         }
+
+        // 2. Sinaliza para a aba Soffia (ou Ajustes) disparar "Testar & Sincronizar" automaticamente ao retornar
+        soffiaWebMonitor.requestAutoSyncOnReturn()
+        setResult(RESULT_OK)
         finish()
     }
 

@@ -68,6 +68,7 @@ class SoffiaWebMonitor @Inject constructor(
 ) {
     private val checkMutex = Mutex()
     private val isChecking = AtomicBoolean(false)
+    private val pendingAutoSyncOnReturn = AtomicBoolean(false)
 
     private var headlessWebView: WebView? = null
     private var activeScrapeDeferred: CompletableDeferred<ScrapeOutcome>? = null
@@ -75,6 +76,15 @@ class SoffiaWebMonitor @Inject constructor(
 
     private val _runtimeState = MutableStateFlow(SoffiaRuntimeState())
     val runtimeState: StateFlow<SoffiaRuntimeState> = _runtimeState.asStateFlow()
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    fun requestAutoSyncOnReturn() {
+        pendingAutoSyncOnReturn.set(true)
+    }
+
+    fun consumeAutoSyncOnReturn(): Boolean = pendingAutoSyncOnReturn.getAndSet(false)
 
     private sealed class ScrapeOutcome {
         data class Completed(val payload: SoffiaScrapePayloadDto) : ScrapeOutcome()
@@ -115,10 +125,12 @@ class SoffiaWebMonitor @Inject constructor(
 
         return checkMutex.withLock {
             isChecking.set(true)
+            _isSyncing.value = true
             try {
                 executeLockedSyncCycle(isManual)
             } finally {
                 isChecking.set(false)
+                _isSyncing.value = false
             }
         }
     }
@@ -184,48 +196,47 @@ class SoffiaWebMonitor @Inject constructor(
         settings: AppSettings
     ): SoffiaSyncResult {
         val now = System.currentTimeMillis()
-        if (payload.domSnippet.isNotBlank()) {
-            _runtimeState.update { it.copy(lastDomSnippet = payload.domSnippet) }
+        val shortUrl = formatShortUrl(payload.url)
+        _runtimeState.update {
+            it.copy(
+                lastUrl = payload.url,
+                lastDomSnippet = payload.domSnippet.ifBlank { it.lastDomSnippet }
+            )
         }
 
-        // 1. Sessão expirada confirmada (carregou com sucesso em /login ou com formulário de login/hCaptcha)
+        // 1. Sessão expirada SÓ é confirmada se URL for /login ou existir <input type="password"> visível
         if (payload.status == "SESSION_EXPIRED") {
             consecutiveDomErrors = 0
-            // Pausa o monitoramento automático da Soffia para economizar bateria e evitar spam
             repository.updateSettings { it.copy(soffiaEnabled = false) }
             exactAlarmScheduler.cancelSoffiaSync()
-            updateRuntimeStatus(
-                SoffiaMonitorStatus.SESSION_EXPIRED,
-                "Redirecionado para login — toque para renovar sessão"
-            )
+            val detail = "URL: $shortUrl | Redirecionado para tela de login"
+            updateRuntimeStatus(SoffiaMonitorStatus.SESSION_EXPIRED, detail)
             postSessionExpiredNotification()
             return SoffiaSyncResult(
                 status = SoffiaMonitorStatus.SESSION_EXPIRED,
                 sessionExpired = true,
-                message = "Sessão da Soffia expirou. Faça login novamente na tela Conectar Soffia."
+                currentUrl = payload.url,
+                message = "Sessão da Soffia expirou ($shortUrl). Faça login novamente."
             )
         }
 
-        // 2. Detecção bilíngue de quebra de DOM (3 ciclos consecutivos fora de /login sem âncoras PT/EN)
+        // 2. Logado fora de /login, mas âncora PT/EN não encontrada (NÃO marca como "Sessão expirada"!)
         if (payload.status == "DOM_MISSING" || !payload.anchorFound) {
             consecutiveDomErrors += 1
-            if (consecutiveDomErrors >= DOM_ERROR_THRESHOLD) {
-                updateRuntimeStatus(
-                    SoffiaMonitorStatus.DOM_ERROR,
-                    "Âncoras PT/EN não encontradas por $consecutiveDomErrors ciclos consecutivos"
-                )
-                postDomErrorNotification()
-                return SoffiaSyncResult(
-                    status = SoffiaMonitorStatus.DOM_ERROR,
-                    domError = true,
-                    message = "Erro de leitura/DOM: layout da Soffia pode ter mudado. Use 'Copiar trecho do DOM' no diagnóstico."
-                )
+            val reason = buildString {
+                append("URL: $shortUrl | Âncora 'Disponíveis/Available' não encontrada")
+                if (payload.clickedMobileTab) append(" (aba mobile clicada)")
+                if (payload.closedPopups > 0) append(" (${payload.closedPopups} modal fechado)")
             }
-            val msg = "Âncoras da Soffia não apareceram nesta tentativa ($consecutiveDomErrors/$DOM_ERROR_THRESHOLD)."
-            updateRuntimeStatus(SoffiaMonitorStatus.WAITING_NETWORK, msg)
+            updateRuntimeStatus(SoffiaMonitorStatus.DOM_ERROR, reason)
+            if (consecutiveDomErrors >= DOM_ERROR_THRESHOLD) {
+                postDomErrorNotification()
+            }
             return SoffiaSyncResult(
-                status = SoffiaMonitorStatus.WAITING_NETWORK,
-                message = msg
+                status = SoffiaMonitorStatus.DOM_ERROR,
+                domError = true,
+                currentUrl = payload.url,
+                message = "Erro de leitura/DOM — $reason"
             )
         }
 
@@ -276,14 +287,11 @@ class SoffiaWebMonitor @Inject constructor(
                 )
             )
 
-            // Dispara alarme apenas se for plantão NOVO (hash nunca visto) + aprovado pelo filtro dedicado
-            // + não estiver no seed silencioso da primeira sincronização pós-login
             if (existingHash == null && eval.approved && !isSilentInitialSeed) {
                 alertsToFire.add(normalizedCard to eval)
             }
         }
 
-        // Atualiza espelho em tempo real ("Plantões Soffia") e cache persistente de hashes
         repository.replaceSoffiaActiveShifts(activeEntities)
         repository.recordSoffiaSeenHashes(hashesToUpsert)
 
@@ -294,7 +302,6 @@ class SoffiaWebMonitor @Inject constructor(
             )
         }
 
-        // Dispara o mesmo alarme/fila persistente e grava no Histórico existente
         for ((card, eval) in alertsToFire) {
             val modalityLabel = if (card.modalidade == "TROCA") "Troca" else "Cessão"
             val fullText = formatFullShiftText(card, eval.normalizedShift)
@@ -317,10 +324,20 @@ class SoffiaWebMonitor @Inject constructor(
             AlarmForegroundService.enqueueAlert(context, alertPayload)
         }
 
+        val technicalDetail = if (activeEntities.isEmpty()) {
+            "URL: $shortUrl | Âncora encontrada, 0 plantões listados"
+        } else {
+            "URL: $shortUrl | ${activeEntities.size} plantão(ões) sincronizado(s)"
+        }
+
         val syncSummary = buildString {
-            append("${activeEntities.size} plantão(ões) sincronizado(s)")
+            if (activeEntities.isEmpty()) {
+                append("Conectado (0 plantões)")
+            } else {
+                append("${activeEntities.size} plantão(ões) sincronizado(s)")
+            }
             if (isSilentInitialSeed) {
-                append(" (cache inicial populado silenciosamente)")
+                append(" • cache inicial salvo")
             } else if (alertsToFire.isNotEmpty()) {
                 append(" • ${alertsToFire.size} novo(s) alerta(s)")
             }
@@ -333,7 +350,8 @@ class SoffiaWebMonitor @Inject constructor(
                 lastLoginMillis = updatedSettings.soffiaLastLoginMillis,
                 activeShiftsCount = activeEntities.size,
                 consecutiveDomErrors = 0,
-                lastStatusDetail = syncSummary
+                lastUrl = payload.url,
+                lastStatusDetail = technicalDetail
             )
         }
 
@@ -341,8 +359,17 @@ class SoffiaWebMonitor @Inject constructor(
             status = SoffiaMonitorStatus.CONNECTED,
             syncedCount = activeEntities.size,
             newAlertsCount = alertsToFire.size,
+            currentUrl = payload.url,
             message = syncSummary
         )
+    }
+
+    private fun formatShortUrl(rawUrl: String): String {
+        val cleaned = rawUrl
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trim()
+        return cleaned.ifBlank { "web.soffia.co" }.take(64)
     }
 
     /**

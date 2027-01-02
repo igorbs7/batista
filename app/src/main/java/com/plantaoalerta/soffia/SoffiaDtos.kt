@@ -51,6 +51,7 @@ data class SoffiaRuntimeState(
     val activeShiftsCount: Int = 0,
     val consecutiveDomErrors: Int = 0,
     val lastDomSnippet: String = "",
+    val lastUrl: String = "",
     val lastStatusDetail: String = ""
 )
 
@@ -60,5 +61,6 @@ data class SoffiaSyncResult(
     val newAlertsCount: Int = 0,
     val sessionExpired: Boolean = false,
     val domError: Boolean = false,
+    val currentUrl: String = "",
     val message: String
 )

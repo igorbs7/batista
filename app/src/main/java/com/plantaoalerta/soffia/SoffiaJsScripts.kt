@@ -145,21 +145,17 @@ object SoffiaJsScripts {
 
               function isLoginPage() {
                 var href = (window.location.href || '').toLowerCase();
-                if (href.indexOf('/login') !== -1 || href.indexOf('/signin') !== -1 || href.indexOf('/auth') !== -1) {
+                var pathname = '';
+                try { pathname = (window.location.pathname || '').toLowerCase(); } catch (e) {}
+                // Só considera sessão expirada se URL for explicitamente /login OU houver <input type="password"> no DOM
+                if (pathname.indexOf('/login') !== -1 || href.indexOf('/login') !== -1) {
                   return true;
                 }
-                var passEl = document.querySelector($passSel);
-                if (passEl && isVisible(passEl)) return true;
-                var hcaptcha = document.querySelector('iframe[src*="hcaptcha" i], .h-captcha, [data-hcaptcha-widget-id]');
-                if (hcaptcha && isVisible(hcaptcha)) return true;
-                var buttons = Array.prototype.slice.call(document.querySelectorAll('button, input[type="submit"]'));
-                var hasLoginBtn = buttons.some(function(b) {
-                  if (!isVisible(b)) return false;
-                  var t = norm(b.innerText || b.value || '');
-                  return t === 'entrar' || t === 'login' || t === 'sign in' || t === 'acessar';
-                });
-                var hasEmail = !!document.querySelector('input[type="email"]');
-                return hasLoginBtn && hasEmail;
+                var passEl = document.querySelector('input[type="password"]');
+                if (passEl && isVisible(passEl)) {
+                  return true;
+                }
+                return false;
               }
 
               function dismissPopups() {

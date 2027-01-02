@@ -147,6 +147,18 @@ fun SettingsScreen(
         }
     }
 
+    // Se o usuário retornou da tela Conectar Soffia (✓ Concluir) estando em Ajustes, sincroniza automaticamente
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.onSoffiaResumeCheck()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> uri?.let(viewModel::exportRules) }
@@ -1550,7 +1562,12 @@ private fun SoffiaWebSettingsCard(
                 Icon(Icons.Rounded.Language, contentDescription = null, tint = statusColor, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Column {
-                    Text(text = status.label, color = statusColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    val statusLabel = if (status == SoffiaMonitorStatus.CONNECTED && soffiaState.runtime.activeShiftsCount == 0) {
+                        "Conectado (0 plantões)"
+                    } else {
+                        status.label
+                    }
+                    Text(text = statusLabel, color = statusColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text(
                         text = buildString {
                             append("Sync: ")
@@ -1561,6 +1578,13 @@ private fun SoffiaWebSettingsCard(
                         color = PlantaoColors.TextMuted,
                         fontSize = 11.sp
                     )
+                    if (soffiaState.runtime.lastStatusDetail.isNotBlank()) {
+                        Text(
+                            text = soffiaState.runtime.lastStatusDetail,
+                            color = PlantaoColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }

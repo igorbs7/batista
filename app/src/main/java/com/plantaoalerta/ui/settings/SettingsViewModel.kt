@@ -115,7 +115,7 @@ class SettingsViewModel @Inject constructor(
     val soffiaUiState: StateFlow<SoffiaSettingsUiState> = combine(
         repository.settingsFlow,
         soffiaWebMonitor.runtimeState,
-        _isSoffiaSyncing,
+        soffiaWebMonitor.isSyncing,
         secretRefreshTick,
         _launchableApps
     ) { settings, runtime, syncing, _, apps ->
@@ -505,6 +505,12 @@ class SettingsViewModel @Inject constructor(
             if (updated.soffiaEnabled) {
                 exactAlarmScheduler.scheduleNextSoffiaSync(safeMin)
             }
+        }
+    }
+
+    fun onSoffiaResumeCheck() {
+        if (soffiaWebMonitor.consumeAutoSyncOnReturn()) {
+            testSoffiaConnectionAndSync()
         }
     }
 

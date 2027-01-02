@@ -46,7 +46,6 @@ class SoffiaShiftsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val selectedFilter = MutableStateFlow(SoffiaVisualFilter.ALL)
-    private val _isSyncingNow = MutableStateFlow(false)
     private val _lastSyncEvent = MutableStateFlow<SoffiaSyncResult?>(null)
     val lastSyncEvent: StateFlow<SoffiaSyncResult?> = _lastSyncEvent.asStateFlow()
 
@@ -55,7 +54,7 @@ class SoffiaShiftsViewModel @Inject constructor(
         soffiaWebMonitor.runtimeState,
         repository.observeSoffiaActiveShifts(),
         selectedFilter,
-        _isSyncingNow
+        soffiaWebMonitor.isSyncing
     ) { settings, runtime, shifts, filter, syncing ->
         val visible = when (filter) {
             SoffiaVisualFilter.ALL -> shifts
@@ -85,14 +84,15 @@ class SoffiaShiftsViewModel @Inject constructor(
         selectedFilter.value = filter
     }
 
+    fun onScreenResumed() {
+        if (soffiaWebMonitor.consumeAutoSyncOnReturn()) {
+            testConnectionAndSync()
+        }
+    }
+
     fun testConnectionAndSync() {
         viewModelScope.launch {
-            _isSyncingNow.value = true
-            try {
-                _lastSyncEvent.value = soffiaWebMonitor.runSyncCycle(isManual = true)
-            } finally {
-                _isSyncingNow.value = false
-            }
+            _lastSyncEvent.value = soffiaWebMonitor.runSyncCycle(isManual = true)
         }
     }
 

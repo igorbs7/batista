@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,6 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.plantaoalerta.data.local.db.SoffiaShiftEntity
 import com.plantaoalerta.soffia.SoffiaMonitorStatus
 import com.plantaoalerta.ui.theme.PlantaoColors
@@ -66,13 +70,24 @@ fun SoffiaShiftsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val syncEvent by viewModel.lastSyncEvent.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale("pt", "BR")) }
+
+    // Ao retornar da tela "Conectar Soffia" (botão ✓ Concluir), dispara Testar & Sincronizar automaticamente
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onScreenResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(syncEvent) {
         syncEvent?.let { result ->
             onShowSnackbar(result.message)
             if (result.sessionExpired) {
-                // Redireciona automaticamente para "Conectar Soffia" quando a sessão estiver expirada
                 context.startActivity(Intent(context, SoffiaConnectActivity::class.java))
             }
             viewModel.consumeSyncEvent()
@@ -85,6 +100,11 @@ fun SoffiaShiftsScreen(
         SoffiaMonitorStatus.SESSION_EXPIRED, SoffiaMonitorStatus.DOM_ERROR -> PlantaoColors.RedBorder
         SoffiaMonitorStatus.WAITING_NETWORK, SoffiaMonitorStatus.PAUSED_QUIET_HOURS -> PlantaoColors.YellowBorder
         else -> PlantaoColors.TextMuted
+    }
+    val statusBadgeText = if (uiState.runtime.status == SoffiaMonitorStatus.CONNECTED && uiState.allShifts.isEmpty()) {
+        "Conectado (0 plantões)"
+    } else {
+        uiState.runtime.status.label
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -129,13 +149,24 @@ fun SoffiaShiftsScreen(
                         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.6f))
                     ) {
                         Text(
-                            text = uiState.runtime.status.label,
+                            text = statusBadgeText,
                             color = statusColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
+                }
+
+                // Linha discreta com URL atual e motivo técnico para diagnóstico imediato
+                if (uiState.runtime.lastStatusDetail.isNotBlank()) {
+                    Text(
+                        text = uiState.runtime.lastStatusDetail,
+                        color = PlantaoColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
