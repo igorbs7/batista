@@ -7,6 +7,7 @@ enum class ApprovalMethod(val label: String) {
     LOCAL("Local"),
     AI("IA"),
     LOCAL_AI("IA Local"),
+    SOFFIA_WEB("Soffia Web"),
     FALLBACK("Fallback"),
     TEST("Teste")
 }
@@ -58,7 +59,9 @@ data class ShiftAlertPayload(
     val approvalMethod: ApprovalMethod,
     val aiModelUsed: String = "",
     val timestamp: Long = System.currentTimeMillis(),
-    val isTest: Boolean = false
+    val isTest: Boolean = false,
+    val isSoffiaOrigin: Boolean = false,
+    val soffiaModality: String = ""
 )
 
 data class ExtractedNotificationMessage(

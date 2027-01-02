@@ -6,10 +6,15 @@
     @androidx.annotation.Keep *;
 }
 
-# Preserva DTOs de resposta da IA (oferta/turno), listagem dinâmica de modelos e catálogo JSON local
+# Preserva DTOs de resposta da IA (oferta/turno), listagem dinâmica de modelos, catálogo local e Soffia Web
 -keep class com.plantaoalerta.domain.ai.dto.** { *; }
 -keep class com.plantaoalerta.domain.model.** { *; }
 -keep class com.plantaoalerta.data.local.backup.** { *; }
+-keep class com.plantaoalerta.soffia.SoffiaExtractedCardDto { *; }
+-keep class com.plantaoalerta.soffia.SoffiaScrapePayloadDto { *; }
+-keepclassmembers class com.plantaoalerta.soffia.SoffiaWebMonitor$SoffiaJsBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 # Kotlinx Serialization
 -keepattributes *Annotation*, InnerClasses, Signature

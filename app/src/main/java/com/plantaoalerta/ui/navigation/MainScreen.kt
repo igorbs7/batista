@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -59,6 +60,7 @@ import com.plantaoalerta.ui.onboarding.OnboardingScreen
 import com.plantaoalerta.ui.onboarding.PermissionChecker
 import com.plantaoalerta.ui.settings.SettingsScreen
 import com.plantaoalerta.ui.settings.SettingsViewModel
+import com.plantaoalerta.ui.soffia.SoffiaShiftsScreen
 import com.plantaoalerta.ui.theme.PlantaoColors
 import kotlinx.coroutines.launch
 
@@ -204,7 +206,13 @@ fun MainScreen(
                         selectedRoute = 0
                     },
                     icon = { Icon(Icons.Rounded.History, contentDescription = "Histórico") },
-                    label = { Text("Histórico") }
+                    label = { Text("Histórico", fontSize = 11.sp) }
+                )
+                NavigationBarItem(
+                    selected = selectedRoute == 4,
+                    onClick = { selectedRoute = 4 },
+                    icon = { Icon(Icons.Rounded.Language, contentDescription = "Plantões Soffia") },
+                    label = { Text("Soffia", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedRoute == 1,
@@ -213,19 +221,19 @@ fun MainScreen(
                         selectedRoute = 1
                     },
                     icon = { Icon(Icons.Rounded.BugReport, contentDescription = "Diagnóstico") },
-                    label = { Text("Diagnóstico") }
+                    label = { Text("Diagnóstico", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedRoute == 2,
                     onClick = { selectedRoute = 2 },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = "Ajustes") },
-                    label = { Text("Ajustes") }
+                    label = { Text("Ajustes", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedRoute == 3,
                     onClick = { selectedRoute = 3 },
                     icon = { Icon(Icons.Rounded.Security, contentDescription = "Permissões") },
-                    label = { Text("Permissões") }
+                    label = { Text("Permissões", fontSize = 11.sp) }
                 )
             }
         }
@@ -269,6 +277,9 @@ fun MainScreen(
                     3 -> OnboardingScreen(
                         showFinishButton = false,
                         settingsViewModel = settingsViewModel
+                    )
+                    4 -> SoffiaShiftsScreen(
+                        onShowSnackbar = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                     )
                 }
             }

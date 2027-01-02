@@ -120,16 +120,35 @@ fun AlarmAlertScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = if (alert.isTest) {
-                        "Teste de Plantão - ${alert.appName}"
-                    } else {
-                        "Plantão Detectado - ${alert.appName}"
+                    text = when {
+                        alert.isTest -> "Teste de Plantão - ${alert.appName}"
+                        alert.isSoffiaOrigin -> "Plantão Detectado - Soffia Web"
+                        else -> "Plantão Detectado - ${alert.appName}"
                     },
                     color = Color.White.copy(alpha = 0.90f),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center
                 )
+
+                if (alert.isSoffiaOrigin && alert.soffiaModality.isNotBlank()) {
+                    val isTroca = alert.soffiaModality.equals("TROCA", ignoreCase = true)
+                    val badgeColor = if (isTroca) PlantaoColors.YellowBorder else PlantaoColors.GreenBorder
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = badgeColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, badgeColor)
+                    ) {
+                        Text(
+                            text = if (isTroca) "SOFFIA • TROCA" else "SOFFIA • CESSÃO",
+                            color = badgeColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
 
                 if (queueState.hasQueueBadge) {
                     Spacer(modifier = Modifier.height(8.dp))

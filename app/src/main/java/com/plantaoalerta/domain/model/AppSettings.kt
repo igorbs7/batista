@@ -34,6 +34,12 @@ enum class AiFallbackPolicy {
 }
 
 @Serializable
+enum class SoffiaOpenTarget(val label: String) {
+    NATIVE_APP_PREFERRED("App nativo da Soffia (padrão)"),
+    INTERNAL_WEBVIEW("WebView interna")
+}
+
+@Serializable
 enum class VibrationPattern(val displayName: String, val timings: LongArray) {
     GENTLE("Suave", longArrayOf(0, 300, 500, 300, 700)),
     CONTINUOUS("Contínua", longArrayOf(0, 1000, 200)),
@@ -130,6 +136,22 @@ data class AppSettings(
     val autoPrefillEnabled: Boolean = true,
     val autoPinUnlockEnabled: Boolean = false,
     val shizukuTurboEnabled: Boolean = true,
+
+    // Módulo Soffia Web (web.soffia.co)
+    val soffiaEnabled: Boolean = false,
+    val soffiaCheckIntervalMinutes: Int = 3,
+    val soffiaQuickLoginEnabled: Boolean = false,
+    val soffiaAlertCessao: Boolean = true,
+    val soffiaAlertTroca: Boolean = false,
+    val soffiaAlertOnFirstSync: Boolean = false,
+    val soffiaAllowedGroups: List<String> = emptyList(),
+    val soffiaAllowedLocations: List<String> = emptyList(),
+    val soffiaBlockedLocations: List<String> = emptyList(),
+    val soffiaOpenTarget: SoffiaOpenTarget = SoffiaOpenTarget.NATIVE_APP_PREFERRED,
+    val soffiaManualAppPackage: String = "",
+    val soffiaLastLoginMillis: Long = 0L,
+    val soffiaLastSyncMillis: Long = 0L,
+    val soffiaNeedsInitialSilentSeed: Boolean = false,
 
     // Onboarding
     val onboardingCompleted: Boolean = false

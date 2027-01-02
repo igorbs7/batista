@@ -58,9 +58,34 @@ class SecurePreferencesManager @Inject constructor(
         prefs.edit().remove(KEY_UNLOCK_PIN).apply()
     }
 
+    // ===== Credenciais opcionais (opt-in) da Soffia Web — nunca gravadas em logs nem exportadas =====
+
+    fun saveSoffiaCredentials(email: String, password: String) {
+        prefs.edit()
+            .putString(KEY_SOFFIA_EMAIL, email.trim())
+            .putString(KEY_SOFFIA_PASSWORD, password)
+            .apply()
+    }
+
+    fun getSoffiaEmail(): String = prefs.getString(KEY_SOFFIA_EMAIL, "").orEmpty()
+
+    fun getSoffiaPassword(): String = prefs.getString(KEY_SOFFIA_PASSWORD, "").orEmpty()
+
+    fun hasSoffiaCredentials(): Boolean =
+        getSoffiaEmail().isNotBlank() && getSoffiaPassword().isNotBlank()
+
+    fun clearSoffiaCredentials() {
+        prefs.edit()
+            .remove(KEY_SOFFIA_EMAIL)
+            .remove(KEY_SOFFIA_PASSWORD)
+            .apply()
+    }
+
     companion object {
         const val SECURE_PREFS_FILE = "plantao_secure_prefs"
         private const val KEY_AI_API_KEY = "ai_api_key"
         private const val KEY_UNLOCK_PIN = "auto_unlock_pin"
+        private const val KEY_SOFFIA_EMAIL = "soffia_login_email"
+        private const val KEY_SOFFIA_PASSWORD = "soffia_login_password"
     }
 }

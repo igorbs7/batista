@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.plantaoalerta.data.repository.PlantaoRepository
+import com.plantaoalerta.soffia.SoffiaSyncService
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +92,13 @@ class AlarmActionReceiver : BroadcastReceiver() {
                             exactAlarmScheduler.scheduleNextQuietHoursSync()
                         }
                     }
+
+                    ACTION_SOFFIA_SYNC_TICK -> {
+                        val settings = repository.getSettings()
+                        if (settings.soffiaEnabled) {
+                            SoffiaSyncService.startSync(context)
+                        }
+                    }
                 }
             } finally {
                 pendingResult.finish()
@@ -102,6 +110,7 @@ class AlarmActionReceiver : BroadcastReceiver() {
         const val ACTION_TRIGGER_SNOOZE = "com.plantaoalerta.alarm.TRIGGER_SNOOZE"
         const val ACTION_RESUME_PAUSED_RULE = "com.plantaoalerta.alarm.RESUME_PAUSED_RULE"
         const val ACTION_SYNC_QUIET_HOURS = "com.plantaoalerta.alarm.SYNC_QUIET_HOURS"
+        const val ACTION_SOFFIA_SYNC_TICK = "com.plantaoalerta.alarm.SOFFIA_SYNC_TICK"
 
         const val EXTRA_SNOOZE_ID = "extra_snooze_id"
         const val EXTRA_PAUSED_RULE_ID = "extra_paused_rule_id"

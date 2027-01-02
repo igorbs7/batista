@@ -26,6 +26,11 @@ import com.plantaoalerta.service.PlantaoTileService
 import com.plantaoalerta.shizuku.ShizukuCommandBatchResult
 import com.plantaoalerta.shizuku.ShizukuManager
 import com.plantaoalerta.shizuku.ShizukuStatusSnapshot
+import com.plantaoalerta.soffia.InstalledLaunchableApp
+import com.plantaoalerta.soffia.SoffiaAppLauncher
+import com.plantaoalerta.soffia.SoffiaRuntimeState
+import com.plantaoalerta.soffia.SoffiaSyncResult
+import com.plantaoalerta.soffia.SoffiaWebMonitor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +61,15 @@ data class ShizukuUiState(
     val lastResult: ShizukuCommandBatchResult? = null
 )
 
+data class SoffiaSettingsUiState(
+    val runtime: SoffiaRuntimeState = SoffiaRuntimeState(),
+    val isSyncing: Boolean = false,
+    val hasSavedCredentials: Boolean = false,
+    val resolvedNativeApp: InstalledLaunchableApp? = null,
+    val launchableApps: List<InstalledLaunchableApp> = emptyList(),
+    val lastSyncResult: SoffiaSyncResult? = null
+)
+
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val activePausedRules: List<PausedRuleEntity> = emptyList(),
@@ -78,7 +92,9 @@ class SettingsViewModel @Inject constructor(
     private val deviceResourceChecker: DeviceResourceChecker,
     private val aiClassifierClient: AiClassifierClient,
     private val listenerStateMonitor: NotificationListenerStateMonitor,
-    private val shizukuManager: ShizukuManager
+    private val shizukuManager: ShizukuManager,
+    private val soffiaWebMonitor: SoffiaWebMonitor,
+    private val soffiaAppLauncher: SoffiaAppLauncher
 ) : ViewModel() {
 
     private val secretRefreshTick = MutableStateFlow(0)
@@ -92,6 +108,37 @@ class SettingsViewModel @Inject constructor(
     private val _deviceResources = MutableStateFlow(deviceResourceChecker.inspect())
     private val _isShizukuBusy = MutableStateFlow(false)
     private val _shizukuLastResult = MutableStateFlow<ShizukuCommandBatchResult?>(null)
+    private val _isSoffiaSyncing = MutableStateFlow(false)
+    private val _soffiaLastSyncResult = MutableStateFlow<SoffiaSyncResult?>(null)
+    private val _launchableApps = MutableStateFlow<List<InstalledLaunchableApp>>(emptyList())
+
+    val soffiaUiState: StateFlow<SoffiaSettingsUiState> = combine(
+        repository.settingsFlow,
+        soffiaWebMonitor.runtimeState,
+        _isSoffiaSyncing,
+        secretRefreshTick,
+        _launchableApps
+    ) { settings, runtime, syncing, _, apps ->
+        SoffiaSettingsUiState(
+            runtime = runtime.copy(
+                lastSyncMillis = maxOf(runtime.lastSyncMillis, settings.soffiaLastSyncMillis),
+                lastLoginMillis = maxOf(runtime.lastLoginMillis, settings.soffiaLastLoginMillis)
+            ),
+            isSyncing = syncing,
+            hasSavedCredentials = securePrefs.hasSoffiaCredentials(),
+            resolvedNativeApp = soffiaAppLauncher.resolveNativeSoffiaApp(settings),
+            launchableApps = apps,
+            lastSyncResult = _soffiaLastSyncResult.value
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = SoffiaSettingsUiState(
+            hasSavedCredentials = securePrefs.hasSoffiaCredentials()
+        )
+    )
+
+    val soffiaSyncEvent: StateFlow<SoffiaSyncResult?> = _soffiaLastSyncResult.asStateFlow()
 
     val shizukuUiState: StateFlow<ShizukuUiState> = combine(
         shizukuManager.status,
@@ -434,6 +481,90 @@ class SettingsViewModel @Inject constructor(
 
     fun clearFeedback() {
         _feedbackMessage.value = null
+    }
+
+    // ===== Ações do Módulo Soffia Web =====
+
+    fun setSoffiaEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = repository.updateSettings { it.copy(soffiaEnabled = enabled) }
+            if (enabled) {
+                exactAlarmScheduler.scheduleNextSoffiaSync(updated.soffiaCheckIntervalMinutes)
+                _feedbackMessage.value = "Monitoramento da Soffia ativado (a cada ${updated.soffiaCheckIntervalMinutes} min)."
+            } else {
+                exactAlarmScheduler.cancelSoffiaSync()
+                _feedbackMessage.value = "Monitoramento da Soffia pausado."
+            }
+        }
+    }
+
+    fun setSoffiaCheckInterval(minutes: Int) {
+        val safeMin = minutes.coerceIn(2, 60)
+        viewModelScope.launch {
+            val updated = repository.updateSettings { it.copy(soffiaCheckIntervalMinutes = safeMin) }
+            if (updated.soffiaEnabled) {
+                exactAlarmScheduler.scheduleNextSoffiaSync(safeMin)
+            }
+        }
+    }
+
+    fun testSoffiaConnectionAndSync() {
+        viewModelScope.launch {
+            _isSoffiaSyncing.value = true
+            try {
+                val res = soffiaWebMonitor.runSyncCycle(isManual = true)
+                _soffiaLastSyncResult.value = res
+                _feedbackMessage.value = res.message
+            } finally {
+                _isSoffiaSyncing.value = false
+            }
+        }
+    }
+
+    fun consumeSoffiaSyncEvent() {
+        _soffiaLastSyncResult.value = null
+    }
+
+    fun saveSoffiaCredentials(email: String, password: String) {
+        if (email.isBlank() || password.isBlank()) {
+            _feedbackMessage.value = "Informe e-mail/usuário e senha válidos."
+            return
+        }
+        securePrefs.saveSoffiaCredentials(email, password)
+        secretRefreshTick.value += 1
+        updateSettings { it.copy(soffiaQuickLoginEnabled = true) }
+        _feedbackMessage.value = "Credenciais da Soffia salvas com criptografia Android Keystore."
+    }
+
+    fun clearSoffiaCredentials() {
+        securePrefs.clearSoffiaCredentials()
+        secretRefreshTick.value += 1
+        updateSettings { it.copy(soffiaQuickLoginEnabled = false) }
+        _feedbackMessage.value = "Credenciais da Soffia removidas."
+    }
+
+    fun loadLaunchableAppsForSoffiaPicker() {
+        viewModelScope.launch {
+            _launchableApps.value = soffiaAppLauncher.listLaunchableApps()
+        }
+    }
+
+    fun selectManualSoffiaApp(packageName: String) {
+        updateSettings { it.copy(soffiaManualAppPackage = packageName) }
+        _feedbackMessage.value = if (packageName.isBlank()) {
+            "Detecção automática do app da Soffia restaurada."
+        } else {
+            "App da Soffia definido manualmente: $packageName"
+        }
+    }
+
+    fun copySoffiaDomSnippet() {
+        val copied = soffiaWebMonitor.copyLastDomSnippetToClipboard()
+        _feedbackMessage.value = if (copied) {
+            "Trecho resumido do DOM da Soffia copiado para a área de transferência."
+        } else {
+            "Nenhum trecho de DOM disponível ainda. Execute 'Testar Conexão e Sincronizar' primeiro."
+        }
     }
 
     private data class AiAux(

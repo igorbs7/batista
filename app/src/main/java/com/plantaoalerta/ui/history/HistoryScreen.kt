@@ -308,6 +308,7 @@ private fun ShiftHistoryCard(
         ApprovalMethod.LOCAL -> Color(0xFF34D399)
         ApprovalMethod.AI -> Color(0xFFA78BFA)
         ApprovalMethod.LOCAL_AI -> Color(0xFF60A5FA)
+        ApprovalMethod.SOFFIA_WEB -> Color(0xFF2DD4BF)
         ApprovalMethod.FALLBACK -> Color(0xFFFBBF24)
         ApprovalMethod.TEST -> Color(0xFF38BDF8)
     }

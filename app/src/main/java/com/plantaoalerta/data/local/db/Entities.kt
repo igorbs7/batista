@@ -97,3 +97,46 @@ data class DedupEntryEntity(
     val groupKey: String,
     val timestamp: Long
 )
+
+/**
+ * Espelho em tempo real dos plantões atualmente visíveis na seção "Disponíveis" da Soffia Web.
+ * Adicionado na versão 3 do Room (MIGRATION_2_3).
+ */
+@Entity(
+    tableName = "soffia_active_shifts",
+    indices = [
+        Index(value = ["lastSyncedMillis"]),
+        Index(value = ["modalidade"])
+    ]
+)
+data class SoffiaShiftEntity(
+    @PrimaryKey
+    val normalizedHash: String,
+    val grupo: String,
+    val local: String,
+    /** "CESSAO" ou "TROCA" */
+    val modalidade: String,
+    val colega: String,
+    val dataHora: String,
+    val turno: String,
+    val rawSummary: String,
+    val matchesUserFilter: Boolean,
+    val filterRejectReason: String,
+    val firstSeenMillis: Long,
+    val lastSyncedMillis: Long
+)
+
+/**
+ * Cache persistente de hashes normalizados já vistos na Soffia Web (limpeza automática > 30 dias).
+ * Adicionado na versão 3 do Room (MIGRATION_2_3).
+ */
+@Entity(
+    tableName = "soffia_seen_hashes",
+    indices = [Index(value = ["lastSeenMillis"])]
+)
+data class SoffiaSeenHashEntity(
+    @PrimaryKey
+    val normalizedHash: String,
+    val firstSeenMillis: Long,
+    val lastSeenMillis: Long
+)

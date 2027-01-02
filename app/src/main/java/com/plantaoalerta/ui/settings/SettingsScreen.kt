@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,23 +29,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material3.AlertDialog
@@ -80,9 +89,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -95,9 +108,13 @@ import com.plantaoalerta.domain.model.AiProvider
 import com.plantaoalerta.domain.model.AppSettings
 import com.plantaoalerta.domain.model.FilterMode
 import com.plantaoalerta.domain.model.QuietWindow
+import com.plantaoalerta.domain.model.SoffiaOpenTarget
 import com.plantaoalerta.domain.model.SourceFilterMode
 import com.plantaoalerta.domain.model.VibrationPattern
 import com.plantaoalerta.shizuku.ShizukuStatus
+import com.plantaoalerta.soffia.InstalledLaunchableApp
+import com.plantaoalerta.soffia.SoffiaMonitorStatus
+import com.plantaoalerta.ui.soffia.SoffiaConnectActivity
 import com.plantaoalerta.ui.theme.PlantaoColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -115,7 +132,20 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val aiState by viewModel.aiState.collectAsState()
     val shizukuState by viewModel.shizukuUiState.collectAsState()
+    val soffiaState by viewModel.soffiaUiState.collectAsState()
+    val soffiaSyncEvent by viewModel.soffiaSyncEvent.collectAsState()
     val settings = uiState.settings
+    val context = LocalContext.current
+
+    // Redireciona automaticamente para "Conectar Soffia" se o teste detectar sessão expirada
+    LaunchedEffect(soffiaSyncEvent) {
+        soffiaSyncEvent?.let { res ->
+            if (res.sessionExpired) {
+                context.startActivity(Intent(context, SoffiaConnectActivity::class.java))
+            }
+            viewModel.consumeSoffiaSyncEvent()
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -142,6 +172,8 @@ fun SettingsScreen(
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showPerGroupReplyDialog by remember { mutableStateOf(false) }
+    var showSoffiaCredsDialog by remember { mutableStateOf(false) }
+    var showSoffiaAppPickerDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -223,6 +255,52 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // ===== 1.5 SOFFIA WEB (RASTREAMENTO WEB.SOFFIA.CO) =====
+        item {
+            SoffiaWebSettingsCard(
+                settings = settings,
+                soffiaState = soffiaState,
+                onToggleEnabled = viewModel::setSoffiaEnabled,
+                onIntervalChange = viewModel::setSoffiaCheckInterval,
+                onTestAndSync = viewModel::testSoffiaConnectionAndSync,
+                onOpenConnectWebView = {
+                    context.startActivity(Intent(context, SoffiaConnectActivity::class.java))
+                },
+                onToggleQuickLogin = { enabled ->
+                    if (enabled && !soffiaState.hasSavedCredentials) {
+                        showSoffiaCredsDialog = true
+                    } else {
+                        viewModel.updateSettings { it.copy(soffiaQuickLoginEnabled = enabled) }
+                    }
+                },
+                onEditCredentials = { showSoffiaCredsDialog = true },
+                onClearCredentials = viewModel::clearSoffiaCredentials,
+                onToggleAlertCessao = { v -> viewModel.updateSettings { it.copy(soffiaAlertCessao = v) } },
+                onToggleAlertTroca = { v -> viewModel.updateSettings { it.copy(soffiaAlertTroca = v) } },
+                onToggleAlertFirstSync = { v -> viewModel.updateSettings { it.copy(soffiaAlertOnFirstSync = v) } },
+                onAddAllowedGroup = { g ->
+                    viewModel.updateSettings { it.copy(soffiaAllowedGroups = (it.soffiaAllowedGroups + g).distinct()) }
+                },
+                onRemoveAllowedGroup = { g ->
+                    viewModel.updateSettings { it.copy(soffiaAllowedGroups = it.soffiaAllowedGroups - g) }
+                },
+                onAddBlockedLocation = { loc ->
+                    viewModel.updateSettings { it.copy(soffiaBlockedLocations = (it.soffiaBlockedLocations + loc).distinct()) }
+                },
+                onRemoveBlockedLocation = { loc ->
+                    viewModel.updateSettings { it.copy(soffiaBlockedLocations = it.soffiaBlockedLocations - loc) }
+                },
+                onSelectOpenTarget = { target ->
+                    viewModel.updateSettings { it.copy(soffiaOpenTarget = target) }
+                },
+                onOpenManualAppPicker = {
+                    viewModel.loadLaunchableAppsForSoffiaPicker()
+                    showSoffiaAppPickerDialog = true
+                },
+                onCopyDomSnippet = viewModel::copySoffiaDomSnippet
+            )
         }
 
         // ===== 2. APPS MONITORADOS, WHITELIST ESTRITA & DEDUPLICAÇÃO =====
@@ -952,6 +1030,33 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showSoffiaCredsDialog) {
+        SoffiaCredentialsDialog(
+            hasExisting = soffiaState.hasSavedCredentials,
+            onDismiss = { showSoffiaCredsDialog = false },
+            onSave = { email, password ->
+                viewModel.saveSoffiaCredentials(email, password)
+                showSoffiaCredsDialog = false
+            },
+            onClear = {
+                viewModel.clearSoffiaCredentials()
+                showSoffiaCredsDialog = false
+            }
+        )
+    }
+
+    if (showSoffiaAppPickerDialog) {
+        SoffiaAppPickerDialog(
+            apps = soffiaState.launchableApps,
+            currentManualPackage = settings.soffiaManualAppPackage,
+            onDismiss = { showSoffiaAppPickerDialog = false },
+            onSelectPackage = { pkg ->
+                viewModel.selectManualSoffiaApp(pkg)
+                showSoffiaAppPickerDialog = false
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1400,6 +1505,420 @@ private fun AiConnectionTestResultCard(
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SoffiaWebSettingsCard(
+    settings: AppSettings,
+    soffiaState: SoffiaSettingsUiState,
+    onToggleEnabled: (Boolean) -> Unit,
+    onIntervalChange: (Int) -> Unit,
+    onTestAndSync: () -> Unit,
+    onOpenConnectWebView: () -> Unit,
+    onToggleQuickLogin: (Boolean) -> Unit,
+    onEditCredentials: () -> Unit,
+    onClearCredentials: () -> Unit,
+    onToggleAlertCessao: (Boolean) -> Unit,
+    onToggleAlertTroca: (Boolean) -> Unit,
+    onToggleAlertFirstSync: (Boolean) -> Unit,
+    onAddAllowedGroup: (String) -> Unit,
+    onRemoveAllowedGroup: (String) -> Unit,
+    onAddBlockedLocation: (String) -> Unit,
+    onRemoveBlockedLocation: (String) -> Unit,
+    onSelectOpenTarget: (SoffiaOpenTarget) -> Unit,
+    onOpenManualAppPicker: () -> Unit,
+    onCopyDomSnippet: () -> Unit
+) {
+    val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")) }
+    val status = soffiaState.runtime.status
+    val statusColor = when (status) {
+        SoffiaMonitorStatus.CONNECTED -> PlantaoColors.GreenBorder
+        SoffiaMonitorStatus.CHECKING -> PlantaoColors.LightBlueBorder
+        SoffiaMonitorStatus.SESSION_EXPIRED, SoffiaMonitorStatus.DOM_ERROR -> PlantaoColors.RedBorder
+        SoffiaMonitorStatus.WAITING_NETWORK, SoffiaMonitorStatus.PAUSED_QUIET_HOURS -> PlantaoColors.YellowBorder
+        else -> PlantaoColors.TextMuted
+    }
+
+    SettingsCard(title = "Soffia Web (web.soffia.co)") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Language, contentDescription = null, tint = statusColor, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Column {
+                    Text(text = status.label, color = statusColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = buildString {
+                            append("Sync: ")
+                            append(if (soffiaState.runtime.lastSyncMillis > 0L) timeFmt.format(Date(soffiaState.runtime.lastSyncMillis)) else "—")
+                            append(" • Login: ")
+                            append(if (soffiaState.runtime.lastLoginMillis > 0L) timeFmt.format(Date(soffiaState.runtime.lastLoginMillis)) else "—")
+                        },
+                        color = PlantaoColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        SettingSwitchRow(
+            title = "Monitorar seção \"Disponíveis\" da Soffia Web",
+            subtitle = "Agendamento exato em segundo plano (sem depender de push do app nativo)",
+            checked = settings.soffiaEnabled,
+            onCheckedChange = onToggleEnabled
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onTestAndSync,
+                enabled = !soffiaState.isSyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = PlantaoColors.PurpleAccent),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (soffiaState.isSyncing) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Verificando...", fontSize = 12.sp)
+                } else {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Testar Conexão e Sincronizar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            OutlinedButton(
+                onClick = onOpenConnectWebView,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Login", fontSize = 12.sp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text("Intervalo de checagem: ${settings.soffiaCheckIntervalMinutes} min", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(2, 3, 5, 10).forEach { min ->
+                FilterChip(
+                    selected = settings.soffiaCheckIntervalMinutes == min,
+                    onClick = { onIntervalChange(min) },
+                    label = { Text("$min min") }
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = PlantaoColors.BorderSubtle)
+
+        // Critérios dedicados da Soffia (Modalidade, 1ª sync e filtros)
+        Text("Filtros Dedicados (pula IA do WhatsApp)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        SettingSwitchRow(
+            title = "Alertar Cessões / Passagens",
+            subtitle = "Plantões disponíveis para assumir diretamente (padrão ativado)",
+            checked = settings.soffiaAlertCessao,
+            onCheckedChange = onToggleAlertCessao
+        )
+        SettingSwitchRow(
+            title = "Alertar Trocas",
+            subtitle = "Opcional: dispara alarme também para cards com badge Troca/Swap",
+            checked = settings.soffiaAlertTroca,
+            onCheckedChange = onToggleAlertTroca
+        )
+        SettingSwitchRow(
+            title = "Alertar tudo na 1ª sincronização pós-login",
+            subtitle = "Desativado por padrão: popula o cache inicial silenciosamente sem rajada de alarmes",
+            checked = settings.soffiaAlertOnFirstSync,
+            onCheckedChange = onToggleAlertFirstSync
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        EditableChipListSection(
+            title = "Escalas/Grupos Permitidos na Soffia (vazio = todos)",
+            placeholder = "Ex: CLINICOS, FLEX, REFORÇO",
+            items = settings.soffiaAllowedGroups,
+            onAdd = onAddAllowedGroup,
+            onRemove = onRemoveAllowedGroup
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        EditableChipListSection(
+            title = "Locais Bloqueados na Soffia",
+            placeholder = "Ex: UPA LESTE",
+            items = settings.soffiaBlockedLocations,
+            onAdd = onAddBlockedLocation,
+            onRemove = onRemoveBlockedLocation
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = PlantaoColors.BorderSubtle)
+
+        // Destino ao abrir + Seletor Manual do App
+        Text("Destino ao Abrir Plantão da Soffia", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SoffiaOpenTarget.entries.forEach { target ->
+                FilterChip(
+                    selected = settings.soffiaOpenTarget == target,
+                    onClick = { onSelectOpenTarget(target) },
+                    label = { Text(target.label, fontSize = 12.sp) }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        val detectedLabel = soffiaState.resolvedNativeApp?.let { "${it.label} (${it.packageName})" }
+            ?: "Nenhum app nativo encontrado (usará WebView interna)"
+        Text(
+            text = "App atual: $detectedLabel",
+            color = PlantaoColors.TextSecondary,
+            fontSize = 12.sp
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = onOpenManualAppPicker,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Selecionar app da Soffia manualmente", fontSize = 12.sp)
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = PlantaoColors.BorderSubtle)
+
+        // Preenchimento rápido de login (opt-in, EncryptedSharedPreferences)
+        SettingSwitchRow(
+            title = "Preenchimento rápido de login (Opt-in)",
+            subtitle = "Preenche e-mail e senha no /login com segurança (hCaptcha e clique em Entrar continuam manuais)",
+            checked = settings.soffiaQuickLoginEnabled,
+            onCheckedChange = onToggleQuickLogin
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onEditCredentials, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (soffiaState.hasSavedCredentials) "Alterar Credenciais" else "Salvar Credenciais", fontSize = 12.sp)
+            }
+            if (soffiaState.hasSavedCredentials) {
+                OutlinedButton(onClick = onClearCredentials) {
+                    Text("Limpar", color = PlantaoColors.RedBorder, fontSize = 12.sp)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Botão diagnóstico "Copiar trecho do DOM"
+        OutlinedButton(
+            onClick = onCopyDomSnippet,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Copiar trecho do DOM (Diagnóstico)", fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun SoffiaCredentialsDialog(
+    hasExisting: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onClear: () -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PlantaoColors.SurfaceCard,
+        title = { Text("Credenciais Soffia (Criptografadas)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Salvas exclusivamente no Android Keystore (EncryptedSharedPreferences). Nunca são exportadas nem gravadas em logs.",
+                    color = PlantaoColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("E-mail / Usuário") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Senha") },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = "Mostrar/Ocultar senha"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (email.isNotBlank() && password.isNotBlank()) onSave(email, password) }
+            ) {
+                Text("Salvar", color = PlantaoColors.PurpleAccent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            Row {
+                if (hasExisting) {
+                    TextButton(onClick = onClear) {
+                        Text("Limpar", color = PlantaoColors.RedBorder)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancelar", color = PlantaoColors.TextSecondary)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SoffiaAppPickerDialog(
+    apps: List<InstalledLaunchableApp>,
+    currentManualPackage: String,
+    onDismiss: () -> Unit,
+    onSelectPackage: (String) -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(apps, search) {
+        val q = search.trim()
+        if (q.isEmpty()) apps
+        else apps.filter {
+            it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PlantaoColors.SurfaceCard,
+        title = { Text("Selecionar App da Soffia", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Pesquisar nome ou package...", fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedButton(
+                    onClick = { onSelectPackage("") },
+                    border = BorderStroke(
+                        1.dp,
+                        if (currentManualPackage.isBlank()) PlantaoColors.GreenBorder else PlantaoColors.BorderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Usar detecção automática (\"soffia\")", fontSize = 12.sp)
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filtered.size) { index ->
+                        val app = filtered[index]
+                        val selected = currentManualPackage == app.packageName
+                        val ctx = LocalContext.current
+                        val appIconBitmap = remember(app.packageName) {
+                            runCatching {
+                                ctx.packageManager.getApplicationIcon(app.packageName)
+                                    .toBitmap(width = 64, height = 64)
+                                    .asImageBitmap()
+                            }.getOrNull()
+                        }
+                        Surface(
+                            onClick = { onSelectPackage(app.packageName) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) PlantaoColors.PurpleAccent.copy(alpha = 0.2f) else PlantaoColors.SurfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    selected -> PlantaoColors.PurpleAccent
+                                    app.isAutoDetectedSoffia -> PlantaoColors.GreenBorder.copy(alpha = 0.6f)
+                                    else -> PlantaoColors.BorderSubtle
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (appIconBitmap != null) {
+                                    Image(
+                                        bitmap = appIconBitmap,
+                                        contentDescription = app.label,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Apps,
+                                        contentDescription = null,
+                                        tint = if (app.isAutoDetectedSoffia) PlantaoColors.GreenBorder else PlantaoColors.TextSecondary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (app.isAutoDetectedSoffia) "${app.label} ★" else app.label,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        color = PlantaoColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Fechar", color = PlantaoColors.TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable

@@ -24,6 +24,7 @@ import com.plantaoalerta.service.AlarmForegroundService
 import com.plantaoalerta.service.AlarmQueueManager
 import com.plantaoalerta.service.PendingIntentRegistry
 import com.plantaoalerta.shizuku.ShizukuManager
+import com.plantaoalerta.soffia.SoffiaAppLauncher
 import com.plantaoalerta.ui.theme.PlantaoAlertaTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +64,9 @@ class AlarmAlertActivity : ComponentActivity() {
 
     @Inject
     lateinit var shizukuManager: ShizukuManager
+
+    @Inject
+    lateinit var soffiaAppLauncher: SoffiaAppLauncher
 
     private val isUnlockingToOpen = mutableStateOf(false)
 
@@ -129,9 +133,11 @@ class AlarmAlertActivity : ComponentActivity() {
         // 1. Encerra alarme, vibração e restaura volume/alto-falante imediatamente
         AlarmForegroundService.sendAction(this, AlarmForegroundService.ACTION_OPEN_ALERT)
 
-        // 2. Plano B (Clipboard) + preparação para KEYCODE_PASTE via Shizuku (acentos/emojis)
-        val replyMessage = settings.resolveReplyMessageForGroup(alert.groupTitle)
-        copyToClipboard(replyMessage)
+        // 2. Plano B (Clipboard): apenas para apps de chat — NUNCA injeta nem copia "Eu" para alertas da Soffia
+        val replyMessage = if (alert.isSoffiaOrigin) "" else settings.resolveReplyMessageForGroup(alert.groupTitle)
+        if (!alert.isSoffiaOrigin && replyMessage.isNotBlank()) {
+            copyToClipboard(replyMessage)
+        }
 
         // 3. Desbloqueio da tela (Shizuku Turbo prioritário se opt-in PIN + Shizuku ativo; fallback automático)
         val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -206,6 +212,20 @@ class AlarmAlertActivity : ComponentActivity() {
     ) {
         lifecycleScope.launch {
             try {
+                // Alertas vindos da Soffia Web: abre diretamente o app nativo da Soffia (ou fallback WebView),
+                // com injeção automática de texto ("Eu") explicitamente desativada.
+                if (alert.isSoffiaOrigin) {
+                    accessibilityBridge.clearPrefill()
+                    val opened = soffiaAppLauncher.openSoffia(this@AlarmAlertActivity, settings)
+                    if (!opened && settings.shizukuTurboEnabled && shizukuManager.isReady()) {
+                        val nativePkg = soffiaAppLauncher.resolveNativeSoffiaApp(settings)?.packageName
+                        if (!nativePkg.isNullOrBlank()) {
+                            shizukuManager.launchPackageAux(nativePkg)
+                        }
+                    }
+                    return@launch
+                }
+
                 val accessibilityRunning = accessibilityBridge.isAccessibilityRunning.value
                 if (settings.autoPrefillEnabled && accessibilityRunning) {
                     accessibilityBridge.armPrefill(

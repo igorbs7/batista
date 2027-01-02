@@ -6,9 +6,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
-    <!-- Foreground Service (Android 14+ com foregroundServiceType="mediaPlayback") -->
+    <!-- Foreground Service (Android 14+ com mediaPlayback e dataSync para Soffia Web) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Alarme Persistente, Vibração, Tela e Agendamentos Exatos -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -77,6 +78,19 @@
             android:taskAffinity=""
             android:theme="@style/Theme.PlantaoAlerta.FullScreen"
             android:turnScreenOn="true" />
+
+        <!-- Activity de Login Persistente / WebView da Soffia Web -->
+        <activity
+            android:name=".ui.soffia.SoffiaConnectActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.PlantaoAlerta" />
+
+        <!-- Serviço de Sincronização em Segundo Plano da Soffia Web (Android 14+ dataSync) -->
+        <service
+            android:name=".soffia.SoffiaSyncService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Serviço de Escuta de Notificações em Tempo Real -->
         <service

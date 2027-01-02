@@ -8,6 +8,8 @@ import com.plantaoalerta.data.local.db.PausedRuleDao
 import com.plantaoalerta.data.local.db.PlantaoDatabase
 import com.plantaoalerta.data.local.db.ScheduledSnoozeDao
 import com.plantaoalerta.data.local.db.ShiftAlertDao
+import com.plantaoalerta.data.local.db.SoffiaSeenHashDao
+import com.plantaoalerta.data.local.db.SoffiaShiftDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -49,7 +51,10 @@ object AppModule {
             PlantaoDatabase::class.java,
             PlantaoDatabase.DATABASE_NAME
         )
-            .addMigrations(PlantaoDatabase.MIGRATION_1_2)
+            .addMigrations(
+                PlantaoDatabase.MIGRATION_1_2,
+                PlantaoDatabase.MIGRATION_2_3
+            )
             .fallbackToDestructiveMigration()
             .build()
 
@@ -67,4 +72,10 @@ object AppModule {
 
     @Provides
     fun provideDedupDao(db: PlantaoDatabase): DedupDao = db.dedupDao()
+
+    @Provides
+    fun provideSoffiaShiftDao(db: PlantaoDatabase): SoffiaShiftDao = db.soffiaShiftDao()
+
+    @Provides
+    fun provideSoffiaSeenHashDao(db: PlantaoDatabase): SoffiaSeenHashDao = db.soffiaSeenHashDao()
 }

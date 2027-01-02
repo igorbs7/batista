@@ -54,12 +54,34 @@ class PlantaoAlertaApp : Application() {
             setShowBadge(false)
         }
 
+        val soffiaSessionChannel = NotificationChannel(
+            CHANNEL_SOFFIA_SESSION,
+            "Sessão Soffia Web (Renovação)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Avisa imediatamente quando a sessão da Soffia Web expirar ou houver erro de leitura."
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
+        val soffiaSyncChannel = NotificationChannel(
+            CHANNEL_SOFFIA_SYNC,
+            "Sincronização Soffia Web",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "Notificação silenciosa temporária durante ciclos de checagem da Soffia Web."
+            setShowBadge(false)
+        }
+
         manager.createNotificationChannel(alarmChannel)
         manager.createNotificationChannel(statusChannel)
+        manager.createNotificationChannel(soffiaSessionChannel)
+        manager.createNotificationChannel(soffiaSyncChannel)
     }
 
     companion object {
         const val CHANNEL_SHIFT_ALARM = "plantao_shift_alarm_v1"
         const val CHANNEL_MONITOR_STATUS = "plantao_monitor_status_v1"
+        const val CHANNEL_SOFFIA_SESSION = "plantao_soffia_session_v1"
+        const val CHANNEL_SOFFIA_SYNC = "plantao_soffia_sync_v1"
     }
 }

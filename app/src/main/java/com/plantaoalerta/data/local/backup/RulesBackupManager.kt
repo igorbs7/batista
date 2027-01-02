@@ -35,8 +35,9 @@ class RulesBackupManager @Inject constructor(
         runCatching {
             val currentSettings = settingsDataStore.getCurrentSettings()
             val sanitized = currentSettings.copy(
-                // Nunca habilitar autoPinUnlock automaticamente em um backup importado em outro aparelho
-                autoPinUnlockEnabled = false
+                // Nunca habilitar autoPinUnlock ou quickLogin automaticamente em um backup importado
+                autoPinUnlockEnabled = false,
+                soffiaQuickLoginEnabled = false
             )
             val payload = RulesBackupPayload(settings = sanitized)
             val serialized = json.encodeToString(payload)

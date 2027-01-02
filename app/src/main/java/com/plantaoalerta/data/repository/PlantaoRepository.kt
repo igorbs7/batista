@@ -11,6 +11,10 @@ import com.plantaoalerta.data.local.db.ScheduledSnoozeDao
 import com.plantaoalerta.data.local.db.ScheduledSnoozeEntity
 import com.plantaoalerta.data.local.db.ShiftAlertDao
 import com.plantaoalerta.data.local.db.ShiftAlertEntity
+import com.plantaoalerta.data.local.db.SoffiaSeenHashDao
+import com.plantaoalerta.data.local.db.SoffiaSeenHashEntity
+import com.plantaoalerta.data.local.db.SoffiaShiftDao
+import com.plantaoalerta.data.local.db.SoffiaShiftEntity
 import com.plantaoalerta.data.local.prefs.SettingsDataStore
 import com.plantaoalerta.domain.filter.TextNormalizer
 import com.plantaoalerta.domain.model.AlertActionTaken
@@ -31,6 +35,8 @@ class PlantaoRepository @Inject constructor(
     private val pausedRuleDao: PausedRuleDao,
     private val scheduledSnoozeDao: ScheduledSnoozeDao,
     private val dedupDao: DedupDao,
+    private val soffiaShiftDao: SoffiaShiftDao,
+    private val soffiaSeenHashDao: SoffiaSeenHashDao,
     private val settingsDataStore: SettingsDataStore,
     private val json: Json
 ) {
@@ -48,6 +54,26 @@ class PlantaoRepository @Inject constructor(
     fun observeActivePausedRules(): Flow<List<PausedRuleEntity>> =
         pausedRuleDao.observeActive(System.currentTimeMillis())
 
+    fun observeSoffiaActiveShifts(): Flow<List<SoffiaShiftEntity>> = soffiaShiftDao.observeAll()
+
+    suspend fun replaceSoffiaActiveShifts(shifts: List<SoffiaShiftEntity>) {
+        soffiaShiftDao.replaceAll(shifts)
+    }
+
+    suspend fun findSoffiaSeenHash(hash: String): SoffiaSeenHashEntity? =
+        soffiaSeenHashDao.findByHash(hash)
+
+    suspend fun recordSoffiaSeenHashes(hashes: List<SoffiaSeenHashEntity>) {
+        if (hashes.isNotEmpty()) {
+            soffiaSeenHashDao.upsertAll(hashes)
+        }
+    }
+
+    suspend fun purgeOldSoffiaHashes(maxAgeDays: Int = 30) {
+        val cutoff = System.currentTimeMillis() - (maxAgeDays.toLong() * 24L * 60L * 60L * 1000L)
+        soffiaSeenHashDao.purgeOlderThan(cutoff)
+    }
+
     suspend fun recordApprovedAlert(
         notificationKey: String,
         packageName: String,
@@ -60,7 +86,9 @@ class PlantaoRepository @Inject constructor(
         approvalMethod: ApprovalMethod,
         approvalDetail: String,
         aiModelUsed: String = "",
-        isTest: Boolean = false
+        isTest: Boolean = false,
+        isSoffiaOrigin: Boolean = false,
+        soffiaModality: String = ""
     ): ShiftAlertPayload {
         val now = System.currentTimeMillis()
         val id = shiftAlertDao.insert(
@@ -94,7 +122,9 @@ class PlantaoRepository @Inject constructor(
             approvalMethod = approvalMethod,
             aiModelUsed = aiModelUsed,
             timestamp = now,
-            isTest = isTest
+            isTest = isTest,
+            isSoffiaOrigin = isSoffiaOrigin,
+            soffiaModality = soffiaModality
         )
     }
 

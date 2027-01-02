@@ -103,6 +103,41 @@ class ExactAlarmScheduler @Inject constructor(
         scheduleExactAt(nextBoundary, pi)
     }
 
+    /**
+     * Agenda o próximo ciclo exato da Soffia Web (mínimo 2 minutos, padrão 3 minutos —
+     * contornando a limitação mínima de 15 minutos do WorkManager).
+     */
+    fun scheduleNextSoffiaSync(intervalMinutes: Int) {
+        val safeMinutes = intervalMinutes.coerceIn(2, 60)
+        val triggerAt = System.currentTimeMillis() + safeMinutes * 60_000L
+        val intent = Intent(context, AlarmActionReceiver::class.java).apply {
+            action = AlarmActionReceiver.ACTION_SOFFIA_SYNC_TICK
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_SOFFIA_SYNC,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleExactAt(triggerAt, pi)
+    }
+
+    fun cancelSoffiaSync() {
+        val intent = Intent(context, AlarmActionReceiver::class.java).apply {
+            action = AlarmActionReceiver.ACTION_SOFFIA_SYNC_TICK
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_SOFFIA_SYNC,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager.cancel(pi)
+            pi.cancel()
+        }
+    }
+
     suspend fun restoreAllAfterBoot() {
         val pendingSnoozes = repository.getPendingSnoozes()
         pendingSnoozes.forEach { scheduleSnooze(it) }
@@ -113,6 +148,9 @@ class ExactAlarmScheduler @Inject constructor(
         val settings = repository.getSettings()
         if (settings.quietWindows.any { it.enabled }) {
             scheduleNextQuietHoursSync()
+        }
+        if (settings.soffiaEnabled) {
+            scheduleNextSoffiaSync(settings.soffiaCheckIntervalMinutes)
         }
     }
 
@@ -145,5 +183,6 @@ class ExactAlarmScheduler @Inject constructor(
         private const val REQUEST_CODE_SNOOZE_BASE = 20_000
         private const val REQUEST_CODE_PAUSE_BASE = 40_000
         private const val REQUEST_CODE_QUIET_SYNC = 60_001
+        private const val REQUEST_CODE_SOFFIA_SYNC = 60_002
     }
 }

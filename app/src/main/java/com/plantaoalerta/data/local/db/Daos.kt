@@ -113,3 +113,41 @@ interface DedupDao {
     @Query("DELETE FROM dedup_entries WHERE timestamp < :cutoffMillis")
     suspend fun purgeOlderThan(cutoffMillis: Long)
 }
+
+@Dao
+interface SoffiaShiftDao {
+    @Query("SELECT * FROM soffia_active_shifts ORDER BY dataHora ASC, grupo ASC")
+    fun observeAll(): Flow<List<SoffiaShiftEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<SoffiaShiftEntity>)
+
+    @Query("DELETE FROM soffia_active_shifts")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(entities: List<SoffiaShiftEntity>) {
+        clearAll()
+        if (entities.isNotEmpty()) {
+            insertAll(entities)
+        }
+    }
+}
+
+@Dao
+interface SoffiaSeenHashDao {
+    @Query("SELECT * FROM soffia_seen_hashes WHERE normalizedHash = :hash LIMIT 1")
+    suspend fun findByHash(hash: String): SoffiaSeenHashEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SoffiaSeenHashEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<SoffiaSeenHashEntity>)
+
+    @Query("DELETE FROM soffia_seen_hashes WHERE lastSeenMillis < :cutoffMillis")
+    suspend fun purgeOlderThan(cutoffMillis: Long)
+
+    @Query("SELECT COUNT(*) FROM soffia_seen_hashes")
+    suspend fun count(): Int
+}
